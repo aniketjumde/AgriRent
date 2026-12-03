@@ -2,7 +2,7 @@ from datetime import datetime
 from django.utils import timezone
 from django.db import transaction
 from rest_framework.exceptions import ValidationError, PermissionDenied
-from .models import Booking, Notification, OperatorJobAssignment, Equipment
+from .models import Booking, Notification, OperatorJobAssignment, Equipment, PaymentTransaction
 
 # Strict 12-Step Booking State Machine
 ALLOWED_STATUS_TRANSITIONS = {
@@ -17,6 +17,21 @@ ALLOWED_STATUS_TRANSITIONS = {
     'Rejected': [],
     'Cancelled': []
 }
+
+
+def resolve_booking_escrow_status(booking, *, completed=False):
+    """Derive escrow display state from persisted gateway transactions, not lifecycle alone."""
+    payment_states = set(
+        PaymentTransaction.objects.filter(booking=booking).values_list('status', flat=True)
+    )
+    if 'Captured' in payment_states:
+        return 'Released' if completed else 'Held'
+    if payment_states.intersection({'Authorized', 'Refund Pending'}):
+        return 'Held'
+    if 'Refunded' in payment_states:
+        return 'Refunded'
+    return 'N/A'
+
 
 def transition_booking_status(booking, new_status, actor_user, reason=''):
     """
@@ -78,16 +93,25 @@ def transition_booking_status(booking, new_status, actor_user, reason=''):
 
         booking.status = new_status
 
-        # Escrow and Availability side effects
+        # Payment state is separate from booking state. Escrow labels are derived
+        # from persisted provider transactions, never inferred from lifecycle alone.
         if new_status in ['Completed', 'Closed']:
-            booking.escrow_status = 'Released'
-            # Release equipment availability
+            booking.escrow_status = resolve_booking_escrow_status(booking, completed=True)
             booking.equipment.is_available = True
             booking.equipment.save()
 
         elif new_status in ['Rejected', 'Cancelled']:
-            booking.escrow_status = 'Refunded'
-            # Release equipment availability
+            PaymentTransaction.objects.filter(
+                booking=booking,
+                status='Pending'
+            ).update(
+                status='Cancelled',
+                error_code='BOOKING_CLOSED_BEFORE_PAYMENT',
+                error_description='The booking was closed before payment was confirmed.',
+                updated_at=now,
+            )
+            # A real capture remains held until Razorpay confirms a refund.
+            booking.escrow_status = resolve_booking_escrow_status(booking)
             booking.equipment.is_available = True
             booking.equipment.save()
 

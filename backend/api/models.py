@@ -131,7 +131,7 @@ class Booking(models.Model):
     
     # Advanced features fields
     escrow_status = models.CharField(max_length=30, default='N/A') # N/A, Held, Released, Refunded
-    payment_status = models.CharField(max_length=20, default='Pending') # Pending, Authorized, Captured, Failed, Refunded
+    payment_status = models.CharField(max_length=20, default='Pending') # Pending, Authorized, Captured, Failed, Refund Pending, Refunded
     razorpay_order_id = models.CharField(max_length=100, blank=True, null=True)
     razorpay_payment_id = models.CharField(max_length=100, blank=True, null=True)
     paid_at = models.DateTimeField(blank=True, null=True)
@@ -322,6 +322,7 @@ class PaymentTransaction(models.Model):
         ('Captured', 'Captured'),
         ('Failed', 'Failed'),
         ('Cancelled', 'Cancelled'),
+        ('Refund Pending', 'Refund Pending'),
         ('Refunded', 'Refunded'),
     )
     booking = models.ForeignKey(Booking, on_delete=models.CASCADE, related_name='payment_transactions')

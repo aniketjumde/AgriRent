@@ -1,9 +1,12 @@
+import hashlib
+import hmac
 import json
-from django.test import TestCase
+from unittest.mock import Mock, patch
+from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 from rest_framework import status
-from api.models import User, Equipment, Booking, OperatorProfile, OperatorJobAssignment, JobStatusHistory
+from api.models import User, Equipment, Booking, PaymentTransaction, OperatorProfile, OperatorJobAssignment, JobStatusHistory
 
 class OperatorModuleTests(TestCase):
     def setUp(self):
@@ -56,6 +59,52 @@ class OperatorModuleTests(TestCase):
             is_available=True,
             is_verified=True
         )
+
+    def _create_payment_test_booking(self):
+        self.client.force_authenticate(user=self.farmer)
+        now = timezone.now()
+        response = self.client.post('/api/bookings/', {
+            'equipment': self.equipment.id,
+            'start_date': (now + timezone.timedelta(days=1)).isoformat(),
+            'end_date': (now + timezone.timedelta(days=2)).isoformat(),
+            'delivery_option': 'Pickup',
+        }, format='json')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        return Booking.objects.get(pk=response.data['id'])
+
+    def _create_payment_order(self, booking, order_id=None):
+        amount = int(booking.total_cost * 100)
+        gateway = Mock()
+        gateway.order.create.return_value = {
+            'id': order_id or f'order_unit_{booking.id}',
+            'amount': amount,
+            'currency': 'INR',
+        }
+        with patch('api.payment_views.get_razorpay_client', return_value=gateway):
+            response = self.client.post('/api/payments/razorpay/order/', {
+                'booking_id': booking.id,
+            }, format='json')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        return response.data, gateway
+
+    @staticmethod
+    def _checkout_signature(order_id, payment_id, secret='unit_test_secret'):
+        return hmac.new(
+            secret.encode(),
+            f'{order_id}|{payment_id}'.encode(),
+            hashlib.sha256,
+        ).hexdigest()
+
+    @staticmethod
+    def _provider_payment(order_id, payment_id, amount, state, **extra):
+        return {
+            'id': payment_id,
+            'order_id': order_id,
+            'amount': amount,
+            'currency': 'INR',
+            'status': state,
+            **extra,
+        }
 
     def test_operator_registration_creates_profile(self):
         reg_response = self.client.post('/api/auth/register/', {
@@ -163,7 +212,7 @@ class OperatorModuleTests(TestCase):
         self.assertEqual(step7.status_code, status.HTTP_200_OK)
         booking.refresh_from_db()
         self.assertEqual(booking.status, 'Completed')
-        self.assertEqual(booking.escrow_status, 'Released')
+        self.assertEqual(booking.escrow_status, 'N/A')
         self.assertTrue(booking.equipment.is_available)
 
     def test_prevent_duplicate_acceptance_and_invalid_transition(self):
@@ -219,8 +268,13 @@ class OperatorModuleTests(TestCase):
         self.assertEqual(req_res.status_code, status.HTTP_201_CREATED)
         self.assertEqual(req_res.data['status'], 'REQUESTED')
 
+    @override_settings(
+        RAZORPAY_KEY_ID="rzp_test_unit_key",
+        RAZORPAY_KEY_SECRET="unit_test_secret",
+    )
     def test_razorpay_order_creation_and_verification(self):
-        # 1. Create a confirmed booking
+        # Create a booking and exercise the provider boundary with a Test-Mode-shaped
+        # Razorpay response. No network request or real charge is made in this test.
         self.client.force_authenticate(user=self.farmer)
         now = timezone.now()
         b_res = self.client.post('/api/bookings/', {
@@ -231,33 +285,426 @@ class OperatorModuleTests(TestCase):
         }, format='json')
         self.assertEqual(b_res.status_code, status.HTTP_201_CREATED)
         booking_id = b_res.data['id']
+        expected_amount = int(float(b_res.data['total_cost']) * 100)
 
-        # 2. Initiate Razorpay Order creation
-        order_res = self.client.post('/api/payments/razorpay/order/', {
-            'booking_id': booking_id
-        }, format='json')
-        self.assertEqual(order_res.status_code, status.HTTP_200_OK)
-        order_id = order_res.data['order_id']
-        self.assertTrue(order_id.startswith('order_'))
-        self.assertEqual(order_res.data['currency'], 'INR')
+        gateway = type('FakeRazorpayClient', (), {})()
+        gateway.order = type('FakeOrderResource', (), {
+            'create': lambda _self, data: {
+                'id': 'order_provider_unit_123',
+                'amount': data['amount'],
+                'currency': data['currency'],
+            }
+        })()
+        gateway.payment = type('FakePaymentResource', (), {
+            'fetch': lambda _self, payment_id: {
+                'id': payment_id,
+                'order_id': 'order_provider_unit_123',
+                'amount': expected_amount,
+                'currency': 'INR',
+                'status': 'captured',
+            }
+        })()
 
-        # 3. Simulate payment completion and verification callback
-        test_payment_id = "pay_test_9876543210"
-        verify_res = self.client.post('/api/payments/razorpay/verify/', {
-            'booking_id': booking_id,
-            'razorpay_order_id': order_id,
-            'razorpay_payment_id': test_payment_id
-        }, format='json')
+        with patch('api.payment_views.get_razorpay_client', return_value=gateway):
+            order_res = self.client.post('/api/payments/razorpay/order/', {
+                'booking_id': booking_id
+            }, format='json')
+            self.assertEqual(order_res.status_code, status.HTTP_200_OK)
+            self.assertEqual(order_res.data['order_id'], 'order_provider_unit_123')
+            self.assertEqual(order_res.data['amount'], expected_amount)
+            self.assertEqual(order_res.data['currency'], 'INR')
+
+            test_payment_id = 'pay_provider_unit_123'
+            signature = hmac.new(
+                b'unit_test_secret',
+                f"{order_res.data['order_id']}|{test_payment_id}".encode(),
+                hashlib.sha256,
+            ).hexdigest()
+            verify_res = self.client.post('/api/payments/razorpay/verify/', {
+                'booking_id': booking_id,
+                'razorpay_order_id': order_res.data['order_id'],
+                'razorpay_payment_id': test_payment_id,
+                'razorpay_signature': signature,
+            }, format='json')
+
         self.assertEqual(verify_res.status_code, status.HTTP_200_OK)
         self.assertEqual(verify_res.data['status'], 'success')
         self.assertEqual(verify_res.data['booking']['payment_status'], 'Captured')
+        self.assertEqual(verify_res.data['booking']['status'], 'Pending')
+        booking = Booking.objects.get(id=booking_id)
+        self.assertEqual(booking.payment_status, 'Captured')
+        self.assertEqual(booking.status, 'Pending')
+        self.assertEqual(booking.escrow_status, 'Held')
 
-        # 4. Query Payment History
         history_res = self.client.get('/api/payments/history/')
         self.assertEqual(history_res.status_code, status.HTTP_200_OK)
-        self.assertTrue(len(history_res.data) >= 1)
         self.assertEqual(history_res.data[0]['razorpay_payment_id'], test_payment_id)
         self.assertEqual(history_res.data[0]['status'], 'Captured')
+
+    @override_settings(RAZORPAY_KEY_ID="rzp_test_unit_key", RAZORPAY_KEY_SECRET="unit_test_secret")
+    def test_razorpay_rejects_missing_and_invalid_checkout_signatures(self):
+        booking = self._create_payment_test_booking()
+        order, gateway = self._create_payment_order(booking)
+        verify_url = '/api/payments/razorpay/verify/'
+        payload = {
+            'booking_id': booking.id,
+            'razorpay_order_id': order['order_id'],
+            'razorpay_payment_id': 'pay_sigcheck_123',
+        }
+
+        missing = self.client.post(verify_url, payload, format='json')
+        invalid = self.client.post(verify_url, {**payload, 'razorpay_signature': '0' * 64}, format='json')
+
+        self.assertEqual(missing.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(invalid.status_code, status.HTTP_400_BAD_REQUEST)
+        gateway.payment.fetch.assert_not_called()
+        booking.refresh_from_db()
+        self.assertEqual(booking.payment_status, 'Pending')
+        self.assertEqual(booking.payment_transactions.get().status, 'Pending')
+
+    @override_settings(RAZORPAY_KEY_ID="rzp_test_unit_key", RAZORPAY_KEY_SECRET="unit_test_secret")
+    def test_razorpay_failed_payment_is_not_recorded_as_paid(self):
+        booking = self._create_payment_test_booking()
+        order, gateway = self._create_payment_order(booking)
+        payment_id = 'pay_failed_123'
+        gateway.payment.fetch.return_value = self._provider_payment(
+            order['order_id'], payment_id, order['amount'], 'failed',
+            error_code='BAD_REQUEST_ERROR', error_description='Test Mode failure',
+        )
+        payload = {
+            'booking_id': booking.id,
+            'razorpay_order_id': order['order_id'],
+            'razorpay_payment_id': payment_id,
+            'razorpay_signature': self._checkout_signature(order['order_id'], payment_id),
+        }
+
+        with patch('api.payment_views.get_razorpay_client', return_value=gateway):
+            response = self.client.post('/api/payments/razorpay/verify/', payload, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['status'], 'failed')
+        booking.refresh_from_db()
+        payment = booking.payment_transactions.get()
+        self.assertEqual(booking.status, 'Pending')
+        self.assertEqual(booking.payment_status, 'Failed')
+        self.assertEqual(booking.escrow_status, 'N/A')
+        self.assertIsNone(booking.paid_at)
+        self.assertEqual(payment.status, 'Failed')
+        self.assertEqual(payment.error_code, 'BAD_REQUEST_ERROR')
+
+    @override_settings(RAZORPAY_KEY_ID="rzp_test_unit_key", RAZORPAY_KEY_SECRET="unit_test_secret")
+    def test_cancelling_a_paid_booking_does_not_falsely_mark_a_refund(self):
+        booking = self._create_payment_test_booking()
+        order, gateway = self._create_payment_order(booking)
+        payment_id = 'pay_cancelled_booking123'
+        gateway.payment.fetch.return_value = self._provider_payment(
+            order['order_id'], payment_id, order['amount'], 'captured'
+        )
+        with patch('api.payment_views.get_razorpay_client', return_value=gateway):
+            verified = self.client.post('/api/payments/razorpay/verify/', {
+                'booking_id': booking.id,
+                'razorpay_order_id': order['order_id'],
+                'razorpay_payment_id': payment_id,
+                'razorpay_signature': self._checkout_signature(order['order_id'], payment_id),
+            }, format='json')
+        self.assertEqual(verified.status_code, status.HTTP_200_OK)
+
+        cancelled = self.client.patch(
+            f'/api/bookings/{booking.id}/status/',
+            {'status': 'Cancelled'},
+            format='json',
+        )
+        self.assertEqual(cancelled.status_code, status.HTTP_200_OK)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'Cancelled')
+        self.assertEqual(booking.payment_status, 'Captured')
+        self.assertEqual(booking.escrow_status, 'Held')
+        self.assertEqual(booking.payment_transactions.get().status, 'Captured')
+
+    @override_settings(RAZORPAY_KEY_ID="rzp_test_unit_key", RAZORPAY_KEY_SECRET="unit_test_secret")
+    def test_razorpay_pending_payment_remains_unpaid(self):
+        booking = self._create_payment_test_booking()
+        order, gateway = self._create_payment_order(booking)
+        payment_id = 'pay_pending_123'
+        gateway.payment.fetch.return_value = self._provider_payment(
+            order['order_id'], payment_id, order['amount'], 'created'
+        )
+        payload = {
+            'booking_id': booking.id,
+            'razorpay_order_id': order['order_id'],
+            'razorpay_payment_id': payment_id,
+            'razorpay_signature': self._checkout_signature(order['order_id'], payment_id),
+        }
+
+        with patch('api.payment_views.get_razorpay_client', return_value=gateway):
+            response = self.client.post('/api/payments/razorpay/verify/', payload, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
+        self.assertEqual(response.data['status'], 'pending')
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'Pending')
+        self.assertEqual(booking.payment_status, 'Pending')
+        self.assertEqual(booking.escrow_status, 'N/A')
+        self.assertEqual(booking.payment_transactions.get().status, 'Pending')
+
+    @override_settings(RAZORPAY_KEY_ID="rzp_test_unit_key", RAZORPAY_KEY_SECRET="unit_test_secret")
+    def test_razorpay_authorization_is_not_treated_as_capture(self):
+        booking = self._create_payment_test_booking()
+        order, gateway = self._create_payment_order(booking)
+        payment_id = 'pay_authorized_123'
+        gateway.payment.fetch.return_value = self._provider_payment(
+            order['order_id'], payment_id, order['amount'], 'authorized'
+        )
+        payload = {
+            'booking_id': booking.id,
+            'razorpay_order_id': order['order_id'],
+            'razorpay_payment_id': payment_id,
+            'razorpay_signature': self._checkout_signature(order['order_id'], payment_id),
+        }
+
+        with patch('api.payment_views.get_razorpay_client', return_value=gateway):
+            response = self.client.post('/api/payments/razorpay/verify/', payload, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
+        self.assertEqual(response.data['status'], 'authorized')
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'Pending')
+        self.assertEqual(booking.payment_status, 'Authorized')
+        self.assertEqual(booking.escrow_status, 'N/A')
+        self.assertEqual(booking.payment_transactions.get().status, 'Authorized')
+
+    @override_settings(RAZORPAY_KEY_ID="rzp_test_unit_key", RAZORPAY_KEY_SECRET="unit_test_secret")
+    def test_razorpay_checkout_cancellation_does_not_cancel_booking(self):
+        booking = self._create_payment_test_booking()
+        order, _gateway = self._create_payment_order(booking)
+
+        response = self.client.post('/api/payments/razorpay/cancel/', {
+            'razorpay_order_id': order['order_id'],
+        }, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['status'], 'cancelled')
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'Pending')
+        self.assertEqual(booking.payment_status, 'Pending')
+        self.assertEqual(booking.escrow_status, 'N/A')
+        self.assertEqual(booking.payment_transactions.get().status, 'Cancelled')
+
+    @override_settings(RAZORPAY_KEY_ID="rzp_test_unit_key", RAZORPAY_KEY_SECRET="unit_test_secret")
+    def test_razorpay_retry_uses_new_order_and_late_capture_wins_safely(self):
+        booking = self._create_payment_test_booking()
+        first_order, first_gateway = self._create_payment_order(booking)
+        failed_id = 'pay_retry_failed123'
+        first_gateway.payment.fetch.return_value = self._provider_payment(
+            first_order['order_id'], failed_id, first_order['amount'], 'failed'
+        )
+        with patch('api.payment_views.get_razorpay_client', return_value=first_gateway):
+            failed = self.client.post('/api/payments/razorpay/verify/', {
+                'booking_id': booking.id,
+                'razorpay_order_id': first_order['order_id'],
+                'razorpay_payment_id': failed_id,
+                'razorpay_signature': self._checkout_signature(first_order['order_id'], failed_id),
+            }, format='json')
+        self.assertEqual(failed.data['status'], 'failed')
+
+        second_order, _second_gateway = self._create_payment_order(booking, order_id='order_retry_456')
+        self.assertNotEqual(first_order['order_id'], second_order['order_id'])
+
+        # A delayed failure for the old order cannot change the current attempt.
+        self.client.post('/api/payments/razorpay/failure/', {
+            'razorpay_order_id': first_order['order_id'],
+            'razorpay_payment_id': failed_id,
+            'error_code': 'BAD_REQUEST_ERROR',
+            'error_description': 'Old attempt failed',
+        }, format='json')
+        booking.refresh_from_db()
+        self.assertEqual(booking.razorpay_order_id, second_order['order_id'])
+        self.assertEqual(booking.payment_status, 'Pending')
+
+        # If the old provider order later captures, record the real charge and
+        # cancel the still-pending new attempt instead of losing the payment.
+        late_capture_id = 'pay_retry_late123'
+        first_gateway.payment.fetch.return_value = self._provider_payment(
+            first_order['order_id'], late_capture_id, first_order['amount'], 'captured'
+        )
+        with patch('api.payment_views.get_razorpay_client', return_value=first_gateway):
+            late_capture = self.client.post('/api/payments/razorpay/verify/', {
+                'booking_id': booking.id,
+                'razorpay_order_id': first_order['order_id'],
+                'razorpay_payment_id': late_capture_id,
+                'razorpay_signature': self._checkout_signature(first_order['order_id'], late_capture_id),
+            }, format='json')
+
+        self.assertEqual(late_capture.status_code, status.HTTP_200_OK)
+        booking.refresh_from_db()
+        self.assertEqual(booking.razorpay_order_id, first_order['order_id'])
+        self.assertEqual(booking.payment_status, 'Captured')
+        self.assertEqual(booking.razorpay_payment_id, late_capture_id)
+        superseded = PaymentTransaction.objects.get(razorpay_order_id=second_order['order_id'])
+        self.assertEqual(superseded.status, 'Cancelled')
+        self.assertEqual(superseded.error_code, 'ANOTHER_ORDER_CAPTURED')
+
+    @override_settings(RAZORPAY_KEY_ID="rzp_test_unit_key", RAZORPAY_KEY_SECRET="unit_test_secret")
+    def test_razorpay_duplicate_capture_is_preserved_for_reconciliation(self):
+        booking = self._create_payment_test_booking()
+        order, gateway = self._create_payment_order(booking)
+        first_id = 'pay_duplicate_a123'
+        second_id = 'pay_duplicate_b123'
+        gateway.payment.fetch.side_effect = [
+            self._provider_payment(order['order_id'], first_id, order['amount'], 'captured'),
+            self._provider_payment(order['order_id'], second_id, order['amount'], 'captured'),
+        ]
+
+        with patch('api.payment_views.get_razorpay_client', return_value=gateway):
+            first = self.client.post('/api/payments/razorpay/verify/', {
+                'booking_id': booking.id,
+                'razorpay_order_id': order['order_id'],
+                'razorpay_payment_id': first_id,
+                'razorpay_signature': self._checkout_signature(order['order_id'], first_id),
+            }, format='json')
+            second_payload = {
+                'booking_id': booking.id,
+                'razorpay_order_id': order['order_id'],
+                'razorpay_payment_id': second_id,
+                'razorpay_signature': self._checkout_signature(order['order_id'], second_id),
+            }
+            second = self.client.post('/api/payments/razorpay/verify/', second_payload, format='json')
+            replay = self.client.post('/api/payments/razorpay/verify/', second_payload, format='json')
+
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+        self.assertEqual(second.status_code, status.HTTP_200_OK)
+        self.assertEqual(second.data['status'], 'duplicate_capture')
+        self.assertEqual(replay.data['status'], 'duplicate_capture')
+        self.assertTrue(second.data['duplicate_capture'])
+        booking.refresh_from_db()
+        self.assertEqual(booking.payment_status, 'Captured')
+        self.assertEqual(booking.razorpay_payment_id, first_id)
+        self.assertEqual(booking.payment_transactions.filter(status='Captured').count(), 2)
+        self.assertEqual(
+            booking.payment_transactions.get(razorpay_payment_id=second_id).error_code,
+            'DUPLICATE_CAPTURE',
+        )
+
+    @override_settings(RAZORPAY_WEBHOOK_SECRET="webhook_unit_secret")
+    def test_razorpay_webhook_signature_and_duplicate_delivery(self):
+        booking = self._create_payment_test_booking()
+        order, _gateway = self._create_payment_order(booking)
+        payment_id = 'pay_webhook_123'
+        raw_payload = json.dumps({
+            'event': 'payment.captured',
+            'payload': {
+                'payment': {
+                    'entity': self._provider_payment(
+                        order['order_id'], payment_id, order['amount'], 'captured'
+                    )
+                }
+            },
+        }, separators=(',', ':')).encode()
+        signature = hmac.new(b'webhook_unit_secret', raw_payload, hashlib.sha256).hexdigest()
+
+        invalid = self.client.generic(
+            'POST', '/api/payments/razorpay/webhook/', raw_payload,
+            content_type='application/json', HTTP_X_RAZORPAY_SIGNATURE='0' * 64,
+        )
+        self.assertEqual(invalid.status_code, status.HTTP_400_BAD_REQUEST)
+        booking.refresh_from_db()
+        self.assertEqual(booking.payment_status, 'Pending')
+
+        first = self.client.generic(
+            'POST', '/api/payments/razorpay/webhook/', raw_payload,
+            content_type='application/json', HTTP_X_RAZORPAY_SIGNATURE=signature,
+        )
+        duplicate = self.client.generic(
+            'POST', '/api/payments/razorpay/webhook/', raw_payload,
+            content_type='application/json', HTTP_X_RAZORPAY_SIGNATURE=signature,
+        )
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+        self.assertEqual(first.data['status'], 'captured')
+        self.assertEqual(duplicate.status_code, status.HTTP_200_OK)
+        self.assertTrue(duplicate.data['already_recorded'])
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'Pending')
+        self.assertEqual(booking.payment_status, 'Captured')
+        self.assertEqual(booking.payment_transactions.filter(status='Captured').count(), 1)
+
+    @override_settings(
+        RAZORPAY_KEY_ID="rzp_test_unit_key",
+        RAZORPAY_KEY_SECRET="unit_test_secret",
+        RAZORPAY_WEBHOOK_SECRET="webhook_unit_secret",
+    )
+    def test_razorpay_full_refund_updates_state_and_blocks_duplicate_request(self):
+        booking = self._create_payment_test_booking()
+        order, gateway = self._create_payment_order(booking)
+        payment_id = 'pay_refund_123'
+        gateway.payment.fetch.return_value = self._provider_payment(
+            order['order_id'], payment_id, order['amount'], 'captured'
+        )
+        verify_payload = {
+            'booking_id': booking.id,
+            'razorpay_order_id': order['order_id'],
+            'razorpay_payment_id': payment_id,
+            'razorpay_signature': self._checkout_signature(order['order_id'], payment_id),
+        }
+        with patch('api.payment_views.get_razorpay_client', return_value=gateway):
+            verified = self.client.post('/api/payments/razorpay/verify/', verify_payload, format='json')
+        self.assertEqual(verified.status_code, status.HTTP_200_OK)
+
+        gateway.payment.refund.return_value = {
+            'id': 'rfnd_unit_123',
+            'amount': order['amount'],
+            'status': 'processed',
+        }
+        with patch('api.payment_views.get_razorpay_client', return_value=gateway):
+            refunded = self.client.post(f'/api/payments/refund/{booking.id}/', {
+                'reason': 'Test Mode refund',
+            }, format='json')
+            refund_event = json.dumps({
+                'event': 'refund.processed',
+                'payload': {
+                    'refund': {
+                        'entity': {
+                            'id': 'rfnd_unit_123',
+                            'payment_id': payment_id,
+                            'amount': order['amount'],
+                        }
+                    }
+                },
+            }, separators=(',', ':')).encode()
+            refund_signature = hmac.new(
+                b'webhook_unit_secret', refund_event, hashlib.sha256,
+            ).hexdigest()
+            webhook_response = self.client.generic(
+                'POST', '/api/payments/razorpay/webhook/', refund_event,
+                content_type='application/json', HTTP_X_RAZORPAY_SIGNATURE=refund_signature,
+            )
+            repeated = self.client.post(f'/api/payments/refund/{booking.id}/', {
+                'reason': 'Repeated request',
+            }, format='json')
+
+        self.assertEqual(refunded.status_code, status.HTTP_200_OK)
+        self.assertEqual(webhook_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(webhook_response.data['status'], 'updated')
+        self.assertEqual(refunded.data['status'], 'success')
+        self.assertEqual(repeated.status_code, status.HTTP_200_OK)
+        self.assertEqual(gateway.payment.refund.call_count, 1)
+        booking.refresh_from_db()
+        payment = booking.payment_transactions.get()
+        self.assertEqual(booking.status, 'Pending')
+        self.assertEqual(booking.payment_status, 'Refunded')
+        self.assertEqual(booking.escrow_status, 'Refunded')
+        self.assertEqual(payment.status, 'Refunded')
+        self.assertEqual(payment.refund_id, 'rfnd_unit_123')
+
+    @override_settings(RAZORPAY_KEY_ID="", RAZORPAY_KEY_SECRET="")
+    def test_razorpay_order_requires_real_gateway_configuration(self):
+        booking = self._create_payment_test_booking()
+        response = self.client.post('/api/payments/razorpay/order/', {
+            'booking_id': booking.id,
+        }, format='json')
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertFalse(booking.payment_transactions.exists())
+        booking.refresh_from_db()
+        self.assertIsNone(booking.razorpay_order_id)
 
     def test_nearby_equipment_and_cart_validation(self):
         # 1. Test nearby equipment search with radius 50km

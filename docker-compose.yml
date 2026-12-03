@@ -35,6 +35,10 @@ services:
       - DB_HOST=db
       - DB_PORT=5432
       - DJANGO_SECRET_KEY=local-dev-secret-key-change-in-production
+      # Export private Razorpay Test Mode credentials in the host environment before starting Compose.
+      - RAZORPAY_KEY_ID=${RAZORPAY_KEY_ID:-}
+      - RAZORPAY_KEY_SECRET=${RAZORPAY_KEY_SECRET:-}
+      - RAZORPAY_WEBHOOK_SECRET=${RAZORPAY_WEBHOOK_SECRET:-}
       - CORS_ALLOWED_ORIGINS=http://localhost:5173,http://localhost:80,http://127.0.0.1:5173
     ports:
       - "8000:8000"

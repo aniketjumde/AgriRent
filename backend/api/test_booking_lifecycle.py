@@ -57,7 +57,7 @@ class BookingLifecycleTestCase(TestCase):
         
         booking.refresh_from_db()
         self.assertEqual(booking.status, 'Cancelled')
-        self.assertEqual(booking.escrow_status, 'Refunded')
+        self.assertEqual(booking.escrow_status, 'N/A')
         self.assertTrue(booking.equipment.is_available)
 
     def test_booking_cancellation_unauthorized_user(self):
@@ -110,7 +110,7 @@ class BookingLifecycleTestCase(TestCase):
         booking.refresh_from_db()
         self.assertEqual(booking.status, 'Cancelled')
         self.assertTrue(booking.equipment.is_available)
-        self.assertEqual(booking.escrow_status, 'Refunded')
+        self.assertEqual(booking.escrow_status, 'N/A')
 
     def test_step5_equipment_availability_endpoint(self):
         start = datetime.now() + timedelta(days=5)
