@@ -102,7 +102,10 @@ def find_and_rank_equipment_and_operators(
         end_dt = start_dt + timezone.timedelta(hours=float(duration_hours or 4.0))
 
     # Base candidate pool from actual database
-    queryset = Equipment.objects.select_related('owner').filter(is_available=True)
+    queryset = Equipment.objects.select_related('owner').filter(
+        is_available=True,
+        approval_status='Approved',
+    )
 
     if preferred_category and preferred_category.lower() != 'all':
         queryset = queryset.filter(category__iexact=preferred_category)

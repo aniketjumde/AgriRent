@@ -67,7 +67,8 @@ class AIMatchingAndWorkflowTests(TestCase):
             address='Shivajinagar, Pune',
             owner=self.owner_user,
             is_available=True,
-            is_verified=True
+            is_verified=True,
+            approval_status='Approved'
         )
 
         # 4. Create Ineligible / Maintenance Equipment
@@ -81,7 +82,8 @@ class AIMatchingAndWorkflowTests(TestCase):
             address='Hadapsar, Pune',
             owner=self.owner_user,
             is_available=False,
-            is_verified=True
+            is_verified=True,
+            approval_status='Approved'
         )
 
     def test_unauthenticated_cannot_call_ai_match(self):

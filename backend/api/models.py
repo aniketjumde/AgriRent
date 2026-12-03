@@ -82,10 +82,18 @@ class Equipment(models.Model):
     location_latitude = models.DecimalField(max_digits=9, decimal_places=6, default=11.0168)
     location_longitude = models.DecimalField(max_digits=9, decimal_places=6, default=76.9558)
     address = models.CharField(max_length=255, default='Coimbatore, Tamil Nadu')
+    APPROVAL_STATUS_CHOICES = (
+        ('Pending', 'Pending'),
+        ('Approved', 'Approved'),
+        ('Rejected', 'Rejected'),
+    )
     owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name='equipment_listings')
     image_url = models.TextField(blank=True, null=True) # supports external URLs or base64 images
     is_available = models.BooleanField(default=True)
+    # Keep is_verified for compatibility with existing clients; approval_status is canonical.
     is_verified = models.BooleanField(default=False)
+    approval_status = models.CharField(max_length=20, choices=APPROVAL_STATUS_CHOICES, default='Pending')
+    rejection_reason = models.TextField(blank=True, default='')
     created_at = models.DateTimeField(auto_now_add=True)
     
     # Machine Health Passport fields

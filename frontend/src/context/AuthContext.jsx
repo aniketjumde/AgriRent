@@ -2,13 +2,10 @@ import React, { createContext, useState, useEffect, useContext } from 'react';
 
 const AuthContext = createContext();
 
-// Dynamically resolve API URL with environment variable support
-// When VITE_API_BASE_URL is provided, use it (stripped of trailing slash).
-// In development, default to relative '/api' proxy or localhost:8000.
-const BACKEND_BASE = (
-  import.meta.env.VITE_API_BASE_URL ||
-  (import.meta.env.PROD ? "" : "http://127.0.0.1:8000")
-).replace(/\/$/, "");
+// Use the same-origin /api path by default so Vite's proxy can reach Django
+// without browser code depending on localhost. Set VITE_API_BASE_URL only when
+// the API is intentionally hosted at a separate browser-reachable origin.
+const BACKEND_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 
 const getSafeStorageItem = (key, fallback = null) => {
   try {
@@ -33,6 +30,31 @@ const removeSafeStorageItem = (key) => {
   } catch (e) {
     console.warn("Storage deletion restricted:", e);
   }
+};
+
+const EQUIPMENT_IMAGE_BY_CATEGORY = {
+  Tractor: "https://images.unsplash.com/photo-1500937386664-56d1dfef3854?auto=format&fit=crop&q=80&w=600",
+  Harvester: "https://images.unsplash.com/photo-1595273670150-bd0c3c392e46?auto=format&fit=crop&q=80&w=600",
+  Rotavator: "https://images.unsplash.com/photo-1578328819058-b69f3a3b0f6b?auto=format&fit=crop&q=80&w=600",
+  Seeder: "https://images.unsplash.com/photo-1586771107445-d3ca888129ff?auto=format&fit=crop&q=80&w=600",
+  Sprayer: "https://images.unsplash.com/photo-1599940824399-b87987ceb72a?auto=format&fit=crop&q=80&w=600",
+  "Crop Protection Equipment": "https://images.unsplash.com/photo-1574323347407-f5e1ad6d020b?auto=format&fit=crop&q=80&w=600",
+  "Other Agricultural Machinery": "https://images.unsplash.com/photo-1589923188900-85dae523342b?auto=format&fit=crop&q=80&w=600"
+};
+
+const normalizeEquipmentApproval = (equipment = []) => {
+  if (!Array.isArray(equipment)) return [];
+  return equipment.map(item => {
+    const approvalStatus = ['Pending', 'Approved', 'Rejected'].includes(item.approval_status)
+      ? item.approval_status
+      : (item.is_verified ? 'Approved' : (item.rejection_reason ? 'Rejected' : 'Pending'));
+    return {
+      ...item,
+      approval_status: approvalStatus,
+      rejection_reason: approvalStatus === 'Rejected' ? (item.rejection_reason || '') : '',
+      is_verified: approvalStatus === 'Approved'
+    };
+  });
 };
 
 // --- CLIENT-SIDE MOCK DATABASE FAILOVER ---
@@ -112,6 +134,7 @@ const getMockDB = () => {
   });
 
   if (db && db.users && Array.isArray(db.users)) {
+    db.equipment = normalizeEquipmentApproval(db.equipment);
     // Synchronize passwords and demo accounts in existing localStorage DB
     puneDemoAccounts.forEach(acc => {
       const existing = db.users.find(u => (u.email && u.email.toLowerCase() === acc.email.toLowerCase()) || u.username === acc.username);
@@ -148,16 +171,6 @@ const getMockDB = () => {
     Seeder: ["Mahindra Seeder Machine", "Sonalika Multi Crop Planter", "Fieldking Seed Drill", "Khedut Seed Drill", "Landforce Happy Seeder"],
     Sprayer: ["Stihl Power Sprayer SG-20", "Aspee Hitech Sprayer", "Neptune Knapsack Sprayer", "Stihl SG-80", "Balwaan Battery Sprayer"],
     "Crop Protection Equipment": ["Falcon Crop Protection Mesh", "Kisankraft Weed Cutter", "Aspee Fogging Machine", "Stihl Weed Sprayer"]
-  };
-
-  const images = {
-    Tractor: "https://images.unsplash.com/photo-1500937386664-56d1dfef3854?auto=format&fit=crop&q=80&w=600",
-    Harvester: "https://images.unsplash.com/photo-1595273670150-bd0c3c392e46?auto=format&fit=crop&q=80&w=600",
-    Rotavator: "https://images.unsplash.com/photo-1578328819058-b69f3a3b0f6b?auto=format&fit=crop&q=80&w=600",
-    Seeder: "https://images.unsplash.com/photo-1586771107445-d3ca888129ff?auto=format&fit=crop&q=80&w=600",
-    Sprayer: "https://images.unsplash.com/photo-1599940824399-b87987ceb72a?auto=format&fit=crop&q=80&w=600",
-    "Crop Protection Equipment": "https://images.unsplash.com/photo-1574323347407-f5e1ad6d020b?auto=format&fit=crop&q=80&w=600",
-    "Other Agricultural Machinery": "https://images.unsplash.com/photo-1589923188900-85dae523342b?auto=format&fit=crop&q=80&w=600"
   };
 
   const locations = [
@@ -969,6 +982,7 @@ const getMockDB = () => {
     ]
   };
 
+  defaultDB.equipment = normalizeEquipmentApproval(defaultDB.equipment);
   try {
     localStorage.setItem('agrirent_mock_db', JSON.stringify(defaultDB));
   } catch (e) {
@@ -1197,6 +1211,13 @@ const mockApiRouter = async (endpoint, options = {}) => {
   // 7. Equipment list & creation
   if (cleanEndpoint === '/api/equipment/' && method === 'GET') {
     let list = [...db.equipment];
+    if (currentUser.role === 'Admin') {
+      // Admins can review every approval state.
+    } else if (currentUser.role === 'Owner') {
+      list = list.filter(e => String(e.owner) === String(currentUser.id));
+    } else {
+      list = list.filter(e => e.approval_status === 'Approved');
+    }
     if (queryParams.category) {
       list = list.filter(e => e.category === queryParams.category);
     }
@@ -1210,8 +1231,9 @@ const mockApiRouter = async (endpoint, options = {}) => {
     if (!currentUser || (currentUser.role !== 'Owner' && currentUser.role !== 'Admin')) {
       throw new Error("Only equipment owners or admins can list equipment.");
     }
+    const nextId = Math.max(0, ...db.equipment.map(e => Number(e.id) || 0)) + 1;
     const newEquip = {
-      id: db.equipment.length + 1,
+      id: nextId,
       title: body.title,
       category: body.category,
       description: body.description,
@@ -1222,9 +1244,11 @@ const mockApiRouter = async (endpoint, options = {}) => {
       owner: currentUser.id,
       owner_name: currentUser.username,
       owner_phone: currentUser.phone_number || "+919876543212",
-      image_url: body.image_url || images[body.category] || images.Tractor,
+      image_url: body.image_url || EQUIPMENT_IMAGE_BY_CATEGORY[body.category] || EQUIPMENT_IMAGE_BY_CATEGORY.Tractor,
       is_available: true,
-      is_verified: true,
+      is_verified: false,
+      approval_status: 'Pending',
+      rejection_reason: '',
       reviews: [],
       created_at: new Date().toISOString()
     };
@@ -1233,11 +1257,52 @@ const mockApiRouter = async (endpoint, options = {}) => {
     return newEquip;
   }
 
+  if (cleanEndpoint.startsWith('/api/equipment/') && cleanEndpoint.endsWith('/verify/') && method === 'POST') {
+    if (currentUser.role !== 'Admin') throw new Error('Only Admins can approve or reject equipment listings.');
+    const id = parseInt(cleanEndpoint.split('/')[3]);
+    const item = db.equipment.find(e => e.id === id);
+    if (!item) throw new Error('Equipment not found.');
+    const action = String(body.action || body.status || 'approve').trim().toLowerCase();
+    const nextStatus = ['approve', 'approved'].includes(action) ? 'Approved' :
+      ['reject', 'rejected'].includes(action) ? 'Rejected' : null;
+    if (!nextStatus) throw new Error("Action must be 'approve' or 'reject'.");
+    const reason = nextStatus === 'Rejected'
+      ? String(body.rejection_reason || body.reason || '').trim()
+      : '';
+    if (nextStatus === 'Rejected' && !reason) throw new Error('A rejection reason is required.');
+    if (item.approval_status !== 'Pending') {
+      if (item.approval_status === nextStatus) {
+        return { approval_status: item.approval_status, is_verified: item.is_verified, rejection_reason: item.rejection_reason };
+      }
+      throw new Error(`Only pending listings can be reviewed; this listing is ${item.approval_status.toLowerCase()}.`);
+    }
+    item.approval_status = nextStatus;
+    item.is_verified = nextStatus === 'Approved';
+    item.rejection_reason = reason;
+    db.notifications = db.notifications || [];
+    db.notifications.push({
+      id: Math.max(0, ...db.notifications.map(n => Number(n.id) || 0)) + 1,
+      user: item.owner,
+      content: nextStatus === 'Approved'
+        ? `Your equipment listing "${item.title}" has been approved and is now visible to farmers.`
+        : `Your equipment listing "${item.title}" was rejected. Reason: ${reason}`,
+      is_read: false,
+      created_at: new Date().toISOString()
+    });
+    saveMockDB(db);
+    return { approval_status: item.approval_status, is_verified: item.is_verified, rejection_reason: item.rejection_reason };
+  }
+
   // 8. Equipment Detail / Update / Delete
   if (cleanEndpoint.startsWith('/api/equipment/') && !cleanEndpoint.endsWith('/verify/') && !cleanEndpoint.endsWith('/reviews/') && method === 'GET') {
     const id = parseInt(cleanEndpoint.split('/')[3]);
     const item = db.equipment.find(e => e.id === id);
-    if (item) return item;
+    const canRead = item && (
+      currentUser.role === 'Admin' ||
+      (currentUser.role === 'Owner' && String(item.owner) === String(currentUser.id)) ||
+      item.approval_status === 'Approved'
+    );
+    if (canRead) return item;
     throw new Error("Equipment not found.");
   }
 
@@ -1245,7 +1310,26 @@ const mockApiRouter = async (endpoint, options = {}) => {
     const id = parseInt(cleanEndpoint.split('/')[3]);
     const itemIndex = db.equipment.findIndex(e => e.id === id);
     if (itemIndex !== -1) {
-      db.equipment[itemIndex] = { ...db.equipment[itemIndex], ...body };
+      const item = db.equipment[itemIndex];
+      if (currentUser.role !== 'Admin' && !(currentUser.role === 'Owner' && String(item.owner) === String(currentUser.id))) {
+        throw new Error('Unauthorized change.');
+      }
+      const editableFields = { ...body };
+      ['approval_status', 'rejection_reason', 'is_verified', 'owner'].forEach(field => delete editableFields[field]);
+      const reviewableFields = [
+        'title', 'category', 'description', 'rental_price_per_hour',
+        'location_latitude', 'location_longitude', 'address', 'image_url'
+      ];
+      const materialEdit = reviewableFields.some(field =>
+        Object.prototype.hasOwnProperty.call(editableFields, field) && item[field] !== editableFields[field]
+      );
+      const resubmittedForReview = currentUser.role === 'Owner' &&
+        ['Approved', 'Rejected'].includes(item.approval_status) && materialEdit;
+      db.equipment[itemIndex] = {
+        ...item,
+        ...editableFields,
+        ...(resubmittedForReview ? { approval_status: 'Pending', is_verified: false, rejection_reason: '' } : {})
+      };
       saveMockDB(db);
       return db.equipment[itemIndex];
     }
@@ -1254,6 +1338,11 @@ const mockApiRouter = async (endpoint, options = {}) => {
 
   if (cleanEndpoint.startsWith('/api/equipment/') && !cleanEndpoint.endsWith('/verify/') && !cleanEndpoint.endsWith('/reviews/') && method === 'DELETE') {
     const id = parseInt(cleanEndpoint.split('/')[3]);
+    const item = db.equipment.find(e => e.id === id);
+    if (!item) throw new Error('Equipment not found.');
+    if (currentUser.role !== 'Admin' && !(currentUser.role === 'Owner' && String(item.owner) === String(currentUser.id))) {
+      throw new Error('Unauthorized action.');
+    }
     db.equipment = db.equipment.filter(e => e.id !== id);
     saveMockDB(db);
     return null;
@@ -1263,7 +1352,7 @@ const mockApiRouter = async (endpoint, options = {}) => {
   if (cleanEndpoint.startsWith('/api/equipment/') && cleanEndpoint.endsWith('/reviews/') && method === 'POST') {
     const id = parseInt(cleanEndpoint.split('/')[3]);
     const item = db.equipment.find(e => e.id === id);
-    if (item) {
+    if (item && item.approval_status === 'Approved') {
       const newReview = {
         id: (item.reviews?.length || 0) + 1,
         author_name: currentUser?.username || 'farmer',
@@ -1294,7 +1383,7 @@ const mockApiRouter = async (endpoint, options = {}) => {
   if (cleanEndpoint === '/api/bookings/' && method === 'POST') {
     if (!currentUser) throw new Error("Unauthorized.");
     const equip = db.equipment.find(e => e.id === parseInt(body.equipment));
-    if (!equip) throw new Error("Equipment not found.");
+    if (!equip || equip.approval_status !== 'Approved') throw new Error("Equipment not found or not approved.");
     if (!equip.is_available) throw new Error("Equipment is not available currently.");
 
     const start = new Date(body.start_date);
@@ -1588,7 +1677,7 @@ const mockApiRouter = async (endpoint, options = {}) => {
       completed_rentals: db.bookings.filter(b => b.status === 'Completed').length,
       total_revenue,
       equipment_utilization_rate: utilization_rate,
-      pending_verifications: db.equipment.filter(e => !e.is_verified).length,
+      pending_verifications: db.equipment.filter(e => e.approval_status === 'Pending').length,
       open_tickets: db.tickets.filter(t => t.status === 'Open').length
     };
   }
@@ -1601,7 +1690,7 @@ const mockApiRouter = async (endpoint, options = {}) => {
     const farmer_lat = parseFloat(body.farmer_lat || body.latitude || 18.5204);
     const farmer_lng = parseFloat(body.farmer_lng || body.longitude || 73.8567);
 
-    const availableEquipment = db.equipment.filter(e => e.is_available !== false);
+    const availableEquipment = db.equipment.filter(e => e.is_available !== false && e.approval_status === 'Approved');
     const matchedOps = (db.operator_profiles || []).filter(o => o.verification_status === 'Verified' && o.is_available !== false);
 
     const recommendations = availableEquipment.map((equip, idx) => {
@@ -2508,7 +2597,7 @@ const mockApiRouter = async (endpoint, options = {}) => {
     const maxPrice = parseFloat(urlObj.searchParams.get('max_price') || 999999);
     const avail = urlObj.searchParams.get('availability') || 'all';
 
-    let list = (db.equipment || []).map(eq => {
+    let list = (db.equipment || []).filter(eq => eq.approval_status === 'Approved').map(eq => {
       const eqLat = parseFloat(eq.location_latitude || 11.0168);
       const eqLng = parseFloat(eq.location_longitude || 76.9558);
       const dLat = (eqLat - lat) * Math.PI / 180;
@@ -2541,6 +2630,11 @@ const mockApiRouter = async (endpoint, options = {}) => {
   // 28. Validate Cart Booking Mock Handler
   if (cleanEndpoint === '/api/cart/validate/' && method === 'POST') {
     const items = body.items || (body.equipment_id ? [body] : []);
+    const unavailableItem = items.find(item => {
+      const equipment = (db.equipment || []).find(e => e.id === (item.equipment_id || item.equipment));
+      return !equipment || equipment.approval_status !== 'Approved';
+    });
+    if (unavailableItem) throw new Error('Equipment not found or not approved.');
     let totalCart = 0;
     const validated = items.map(item => {
       const eq = (db.equipment || []).find(e => e.id === (item.equipment_id || item.equipment)) || {};
@@ -2584,7 +2678,7 @@ const mockApiRouter = async (endpoint, options = {}) => {
   if (cleanEndpoint === '/api/equipment/availability/' && method === 'POST') {
     const eqId = parseInt(body.equipment_id || body.equipment);
     const equip = (db.equipment || []).find(e => e.id === eqId);
-    if (!equip) throw new Error('Equipment not found.');
+    if (!equip || equip.approval_status !== 'Approved') throw new Error('Equipment not found or not approved.');
 
     const startDt = new Date(body.start_date);
     const endDt = new Date(body.end_date);
@@ -2636,7 +2730,7 @@ const mockApiRouter = async (endpoint, options = {}) => {
   if (cleanEndpoint === '/api/pricing/quote/' && method === 'POST') {
     const eqId = parseInt(body.equipment_id || body.equipment);
     const equip = (db.equipment || []).find(e => e.id === eqId);
-    if (!equip) throw new Error('Equipment not found.');
+    if (!equip || equip.approval_status !== 'Approved') throw new Error('Equipment not found or not approved.');
 
     const hourlyRate = parseFloat(equip.rental_price_per_hour || 1200);
     const dailyRate = hourlyRate * 8;

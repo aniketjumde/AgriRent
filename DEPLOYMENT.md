@@ -13,7 +13,7 @@ AgriRent is structured into two main components:
   - Machine learning & AI algorithms: Equipment recommendations, dynamic price quotes, and operator matching.
   - Media & image storage: Django's default local file storage (`MEDIA_ROOT = backend/media/`).
 - **Frontend**: React 19 SPA built with Vite, Tailwind CSS, Leaflet, and Lucide React.
-  - Connects to local Django backend via `http://127.0.0.1:8000` (or configured `VITE_API_BASE_URL`).
+  - Uses same-origin `/api` requests by default; the Vite development server proxies them to Django. Set `VITE_API_BASE_URL` only when the API is hosted at a separate browser-reachable origin.
 
 ---
 
@@ -60,7 +60,7 @@ AgriRent is structured into two main components:
    ```bash
    npm install
    ```
-3. Configure environment (optional, defaults to `http://127.0.0.1:8000`):
+3. Configure environment (optional; leave the API base empty to use the Vite `/api` proxy, or set a separate API origin reachable by the browser):
    ```bash
    cp .env.example .env
    ```

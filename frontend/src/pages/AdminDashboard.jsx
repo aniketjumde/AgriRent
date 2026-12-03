@@ -5,7 +5,10 @@ import { useAuth } from '../context/AuthContext';
 export default function AdminDashboard() {
   const { apiFetch } = useAuth();
   
-  const [unverifiedListings, setUnverifiedListings] = useState([]);
+  const [pendingListings, setPendingListings] = useState([]);
+  const [rejectingListing, setRejectingListing] = useState(null);
+  const [rejectionReason, setRejectionReason] = useState('');
+  const [savingListingId, setSavingListingId] = useState(null);
   const [tickets, setTickets] = useState([]);
   const [analytics, setAnalytics] = useState(null);
   const [paymentTransactions, setPaymentTransactions] = useState([]);
@@ -14,9 +17,11 @@ export default function AdminDashboard() {
   const loadAdminData = async () => {
     setLoading(true);
     try {
-      // 1. Fetch listings and filter unverified
+      // Admin API access includes every listing; only Pending items require review.
       const listings = await apiFetch('/api/equipment/');
-      setUnverifiedListings(listings.filter(l => !l.is_verified));
+      setPendingListings((listings || []).filter(listing =>
+        (listing.approval_status || (listing.is_verified ? 'Approved' : 'Pending')) === 'Pending'
+      ));
 
       // 2. Fetch all support tickets
       const ticketLogs = await apiFetch('/api/support/tickets/');
@@ -44,14 +49,71 @@ export default function AdminDashboard() {
     loadAdminData();
   }, []);
 
-  const handleVerifyListing = async (listingId) => {
+  // Keep the approval queue current when owners submit listings in another session.
+  useEffect(() => {
+    let disposed = false;
+    const refreshPendingListings = async () => {
+      try {
+        const listings = await apiFetch('/api/equipment/');
+        if (!disposed) {
+          setPendingListings((listings || []).filter(listing =>
+            (listing.approval_status || (listing.is_verified ? 'Approved' : 'Pending')) === 'Pending'
+          ));
+        }
+      } catch (error) {
+        console.warn('Could not refresh the equipment approval queue:', error);
+      }
+    };
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') refreshPendingListings();
+    };
+    const intervalId = window.setInterval(refreshWhenVisible, 15000);
+    window.addEventListener('focus', refreshPendingListings);
+    return () => {
+      disposed = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', refreshPendingListings);
+    };
+  }, [apiFetch]);
+
+  const handleApproveListing = async (listingId) => {
+    setSavingListingId(listingId);
     try {
       await apiFetch(`/api/equipment/${listingId}/verify/`, {
-        method: 'POST'
+        method: 'POST',
+        body: JSON.stringify({ action: 'approve' })
       });
-      loadAdminData();
+      await loadAdminData();
     } catch (e) {
-      alert("Verification failed: " + e.message);
+      alert("Approval failed: " + e.message);
+    } finally {
+      setSavingListingId(null);
+    }
+  };
+
+  const openRejectDialog = (listing) => {
+    setRejectingListing(listing);
+    setRejectionReason('');
+  };
+
+  const handleRejectListing = async (event) => {
+    event.preventDefault();
+    const reason = rejectionReason.trim();
+    if (!reason || !rejectingListing) return;
+
+    setSavingListingId(rejectingListing.id);
+    try {
+      await apiFetch(`/api/equipment/${rejectingListing.id}/verify/`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'reject', rejection_reason: reason })
+      });
+      setRejectingListing(null);
+      setRejectionReason('');
+      await loadAdminData();
+    } catch (e) {
+      alert("Rejection failed: " + e.message);
+    } finally {
+      setSavingListingId(null);
     }
   };
 
@@ -82,9 +144,11 @@ export default function AdminDashboard() {
         </div>
         <button
           onClick={loadAdminData}
-          className="p-2.5 border border-slate-200 dark:border-slate-800 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-900 transition-all text-slate-600 dark:text-slate-400"
+          disabled={loading}
+          aria-label="Refresh admin dashboard"
+          className="p-2.5 border border-slate-200 dark:border-slate-800 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-900 transition-all text-slate-600 dark:text-slate-400 disabled:opacity-50"
         >
-          <RefreshCw className="w-4 h-4" />
+          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
         </button>
       </div>
 
@@ -310,27 +374,40 @@ export default function AdminDashboard() {
         <div className="glass p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-md space-y-4">
           <h3 className="text-md font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
             <ShieldAlert className="w-5 h-5 text-amber-550" />
-            Machinery Verification Queue ({unverifiedListings.length})
+            Equipment Pending Approval ({pendingListings.length})
           </h3>
           <div className="space-y-3 max-h-[350px] overflow-y-auto pr-2 no-scrollbar">
-            {unverifiedListings.map(item => (
-              <div key={item.id} className="p-4 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800/80 rounded-xl flex items-center justify-between gap-4">
+            {pendingListings.map(item => (
+              <div key={item.id} className="p-4 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800/80 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="space-y-1 text-xs">
                   <h4 className="font-bold text-sm text-slate-800 dark:text-slate-100">{item.title}</h4>
                   <p className="text-slate-400">Category: {item.category} • Owner: {item.owner_name}</p>
                   <p className="text-slate-400">Rent Cost: ₹{item.rental_price_per_hour}/hr</p>
+                  <span className="inline-flex px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">Pending Approval</span>
                 </div>
-                <button
-                  onClick={() => handleVerifyListing(item.id)}
-                  className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-md"
-                >
-                  <Check className="w-3.5 h-3.5" /> Verify Listing
-                </button>
+                <div className="flex gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={savingListingId === item.id}
+                    onClick={() => handleApproveListing(item.id)}
+                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-md"
+                  >
+                    <Check className="w-3.5 h-3.5" /> Approve
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingListingId === item.id}
+                    onClick={() => openRejectDialog(item)}
+                    className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-md"
+                  >
+                    <X className="w-3.5 h-3.5" /> Reject
+                  </button>
+                </div>
               </div>
             ))}
 
-            {unverifiedListings.length === 0 && (
-              <p className="text-xs text-slate-450 italic text-center py-10">All equipment listings are verified.</p>
+            {pendingListings.length === 0 && (
+              <p className="text-xs text-slate-450 italic text-center py-10">No equipment listings are awaiting approval.</p>
             )}
           </div>
         </div>
@@ -468,6 +545,47 @@ export default function AdminDashboard() {
           </div>
         </div>
       </div>
+
+      {rejectingListing && (
+        <div className="fixed inset-0 z-[1200] bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="reject-listing-title">
+          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl p-6 space-y-4">
+            <div>
+              <h3 id="reject-listing-title" className="text-lg font-black text-slate-900 dark:text-white">Reject {rejectingListing.title}</h3>
+              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">Give the owner a clear reason. This listing will remain hidden from farmers.</p>
+            </div>
+            <form onSubmit={handleRejectListing} className="space-y-4">
+              <label htmlFor="equipment-rejection-reason" className="block text-xs font-bold text-slate-600 dark:text-slate-300">Rejection reason</label>
+              <textarea
+                id="equipment-rejection-reason"
+                required
+                maxLength={2000}
+                rows={4}
+                value={rejectionReason}
+                onChange={event => setRejectionReason(event.target.value)}
+                placeholder="For example: Please upload a readable registration certificate."
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-3 text-sm text-slate-800 dark:text-slate-100 outline-none focus:ring-2 focus:ring-rose-500"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRejectingListing(null)}
+                  disabled={savingListingId === rejectingListing.id}
+                  className="px-4 py-2 rounded-lg text-xs font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingListingId === rejectingListing.id || !rejectionReason.trim()}
+                  className="px-4 py-2 rounded-lg text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50"
+                >
+                  {savingListingId === rejectingListing.id ? 'Submitting…' : 'Confirm Rejection'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
     </div>
   );

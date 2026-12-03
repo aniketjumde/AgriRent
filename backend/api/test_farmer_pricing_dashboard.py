@@ -40,7 +40,8 @@ class FarmerPricingDashboardTests(TestCase):
             address='Hadapsar, Pune, Maharashtra',
             owner=self.owner,
             is_available=True,
-            is_verified=True
+            is_verified=True,
+            approval_status='Approved'
         )
         self.client.force_authenticate(user=self.farmer)
 

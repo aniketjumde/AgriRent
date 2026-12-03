@@ -34,7 +34,9 @@ class BookingLifecycleTestCase(TestCase):
             owner=self.owner,
             address='Pune, Maharashtra',
             rental_price_per_hour=450.0,
-            is_available=True
+            is_available=True,
+            is_verified=True,
+            approval_status='Approved'
         )
 
     def test_booking_cancellation_by_farmer(self):
