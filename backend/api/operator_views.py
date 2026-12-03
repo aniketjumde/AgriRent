@@ -15,6 +15,7 @@ from .models import (
 from .serializers import (
     OperatorProfileSerializer, OperatorJobAssignmentSerializer, JobStatusHistorySerializer
 )
+from .workflow_service import resolve_booking_escrow_status
 from ai.job_matcher import rank_matching_operators_for_booking, haversine_distance
 
 
@@ -742,10 +743,10 @@ def update_job_status_transition_view(request, pk):
             assignment.operator.total_jobs_completed += 1
             assignment.operator.save()
 
-            # Synchronize Booking and Escrow status
+            # Synchronize booking lifecycle without fabricating a payment release.
             booking = assignment.booking
             booking.status = 'Completed'
-            booking.escrow_status = 'Released'
+            booking.escrow_status = resolve_booking_escrow_status(booking, completed=True)
             booking.equipment.is_available = True
             booking.equipment.save()
             booking.save()
@@ -754,9 +755,14 @@ def update_job_status_transition_view(request, pk):
                 user=booking.farmer,
                 content=f"Job #{assignment.id} COMPLETED successfully! Please leave a review for the operator & machine."
             )
+            owner_message = (
+                f"Job #{assignment.id} completed. Escrow released for booking #{booking.id}."
+                if booking.escrow_status == 'Released'
+                else f"Job #{assignment.id} completed for booking #{booking.id}. Payment status: {booking.payment_status}."
+            )
             Notification.objects.create(
                 user=booking.equipment.owner,
-                content=f"Job #{assignment.id} completed. Escrow released for booking #{booking.id}."
+                content=owner_message
             )
 
         elif target_status == 'CANCELLED':

@@ -2385,7 +2385,6 @@ const mockApiRouter = async (endpoint, options = {}) => {
 
     return {
       order_id: orderId,
-      key_id: "rzp_test_AgriRentDemoKey123",
       amount: Math.round(parseFloat(booking.total_cost) * 100),
       amount_in_rupees: parseFloat(booking.total_cost),
       currency: "INR",
@@ -2406,7 +2405,7 @@ const mockApiRouter = async (endpoint, options = {}) => {
     if (!booking) throw new Error("Booking not found.");
 
     booking.payment_status = 'Captured';
-    booking.razorpay_payment_id = body.razorpay_payment_id || `pay_test_${Math.random().toString(36).substring(2, 12)}`;
+    booking.razorpay_payment_id = body.razorpay_payment_id || `mock_pay_${Math.random().toString(36).substring(2, 12)}`;
     booking.paid_at = new Date().toISOString();
     booking.escrow_status = 'Held';
 
@@ -2772,7 +2771,7 @@ export const AuthProvider = ({ children }) => {
         let errData;
         try {
           errData = await response.json();
-        } catch (e) {
+        } catch {
           errData = { error: `Server returned HTTP ${response.status}: ${response.statusText || 'Error'}` };
         }
         const errorMsg = errData.error || errData.detail || (typeof errData === 'object' ? Object.values(errData).flat().join(' ') : JSON.stringify(errData));
@@ -2786,13 +2785,20 @@ export const AuthProvider = ({ children }) => {
       // Real authentication workflows (register, verify, login, password reset) must NEVER silently failover to mock router.
       // If the real backend is unreachable or down, throw a clear service-unavailable error.
       const isAuthEndpoint = endpoint.startsWith('/api/auth/');
+      const isPaymentEndpoint = endpoint.startsWith('/api/payments/');
       const isNetworkFailure = e.name === 'TypeError' || e.message?.toLowerCase().includes('failed to fetch') || e.message?.toLowerCase().includes('network');
 
       if (isAuthEndpoint && !isMockExplicit && !(localToken && localToken.startsWith('mock-'))) {
         if (isNetworkFailure) {
-          throw new Error("AgriRent Backend Server unreachable. Please ensure the local backend server is running on http://127.0.0.1:8000.");
+          throw new Error('AgriRent Backend Server unreachable. Please ensure the local backend server is running on the configured backend origin.', { cause: e });
         }
         throw e;
+      }
+
+      // Payment endpoints must never silently fall back to a browser-local success.
+      // The mock payment flow is available only when mock mode was explicitly selected above.
+      if (isNetworkFailure && isPaymentEndpoint) {
+        throw new Error('Payment service is unreachable. No payment was confirmed; check the server and retry.', { cause: e });
       }
 
       // For non-critical non-auth dashboard browse endpoints (e.g. equipment explore), fallback to local mock engine if remote server is unreachable

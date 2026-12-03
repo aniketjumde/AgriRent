@@ -584,7 +584,7 @@ class BookingListCreateView(APIView):
             delivery_option=delivery_option,
             notes=pricing_audit_note,
             status='Pending',
-            escrow_status='Held',
+            escrow_status='N/A',
             micro_rental_shared=micro_rental_shared,
             insurance_opt_in=insurance_opt_in,
             insurance_claim_status='N/A' if not insurance_opt_in else 'Verified Policy',

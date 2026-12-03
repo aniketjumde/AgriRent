@@ -554,7 +554,7 @@ export default function OwnerDashboard() {
                           #AGR-{tx.booking}
                         </td>
                         <td className="py-3.5 px-4 font-mono text-slate-500 text-[11px]">
-                          {tx.razorpay_payment_id || 'pay_test_active'}
+                          {tx.razorpay_payment_id || 'Awaiting Capture'}
                         </td>
                         <td className="py-3.5 px-4 font-black text-emerald-600 dark:text-emerald-400">
                           ₹{tx.amount}

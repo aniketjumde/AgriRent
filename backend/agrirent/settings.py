@@ -227,7 +227,7 @@ else:
         'http://127.0.0.1:3000',
     ]
 
-# Razorpay Configuration (Test Mode credentials configurable via environment)
-RAZORPAY_KEY_ID = os.environ.get('RAZORPAY_KEY_ID', 'rzp_test_AgriRentDemoKey123')
-RAZORPAY_KEY_SECRET = os.environ.get('RAZORPAY_KEY_SECRET', 'AgriRentDemoKeySecretXYZ456')
-RAZORPAY_WEBHOOK_SECRET = os.environ.get('RAZORPAY_WEBHOOK_SECRET', 'whsec_AgriRentTestWebhook789')
+# Razorpay credentials must be supplied through the environment. Never use fake defaults.
+RAZORPAY_KEY_ID = os.environ.get('RAZORPAY_KEY_ID', '').strip()
+RAZORPAY_KEY_SECRET = os.environ.get('RAZORPAY_KEY_SECRET', '').strip()
+RAZORPAY_WEBHOOK_SECRET = os.environ.get('RAZORPAY_WEBHOOK_SECRET', '').strip()

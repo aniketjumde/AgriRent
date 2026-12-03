@@ -17,6 +17,7 @@ from .views import (
 
 from .payment_views import (
     razorpay_create_order_view, razorpay_verify_payment_view,
+    razorpay_payment_failed_view, razorpay_cancel_payment_view,
     razorpay_webhook_view, farmer_payment_history_view,
     razorpay_refund_request_view
 )
@@ -44,6 +45,8 @@ urlpatterns = [
     # Razorpay Payment Gateway Routes
     path('payments/razorpay/order/', razorpay_create_order_view, name='razorpay-create-order'),
     path('payments/razorpay/verify/', razorpay_verify_payment_view, name='razorpay-verify-payment'),
+    path('payments/razorpay/failure/', razorpay_payment_failed_view, name='razorpay-payment-failure'),
+    path('payments/razorpay/cancel/', razorpay_cancel_payment_view, name='razorpay-payment-cancel'),
     path('payments/razorpay/webhook/', razorpay_webhook_view, name='razorpay-webhook'),
     path('payments/history/', farmer_payment_history_view, name='farmer-payment-history'),
     path('payments/refund/<int:booking_id>/', razorpay_refund_request_view, name='razorpay-refund'),
