@@ -1,3 +1,38 @@
 # Local runtime state written by start.sh, stop.sh, and restart.sh
-/.logs/
-/.pids/
+
+# Runtime logs
+.logs/
+*.log
+
+# Process IDs
+.pids/
+*.pid
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Virtual environments
+venv/
+.venv/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Node.js dependencies
+node_modules/
+
+# Build files
+dist/
+build/
+
+# IDE configuration
+.idea/
+.vscode/
+
+# Python test cache
+.pytest_cache/
