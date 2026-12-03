@@ -1,0 +1,170 @@
+[03/Dec/2026 13:41:14] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:15] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:15,576] - Broken pipe from ('127.0.0.1', 45406)
+[03/Dec/2026 13:41:16] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:17] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:17,594] - Broken pipe from ('127.0.0.1', 45426)
+[03/Dec/2026 13:41:18] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:19] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:20] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:20,621] - Broken pipe from ('127.0.0.1', 42212)
+[03/Dec/2026 13:41:21] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:21,700] - Broken pipe from ('127.0.0.1', 42220)
+[03/Dec/2026 13:41:22] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:22,788] - Broken pipe from ('127.0.0.1', 42222)
+[03/Dec/2026 13:41:23] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:24] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:25] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:26] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:27] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:27,851] - Broken pipe from ('127.0.0.1', 42246)
+[03/Dec/2026 13:41:28] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:28,859] - Broken pipe from ('127.0.0.1', 55208)
+[03/Dec/2026 13:41:29] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:30] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:30,880] - Broken pipe from ('127.0.0.1', 55222)
+[03/Dec/2026 13:41:31] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:31,891] - Broken pipe from ('127.0.0.1', 55234)
+[03/Dec/2026 13:41:32] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:32,900] - Broken pipe from ('127.0.0.1', 55238)
+[03/Dec/2026 13:41:33] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:33,908] - Broken pipe from ('127.0.0.1', 55248)
+[03/Dec/2026 13:41:34] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:34,917] - Broken pipe from ('127.0.0.1', 55264)
+[03/Dec/2026 13:41:35] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:35,928] - Broken pipe from ('127.0.0.1', 55280)
+[03/Dec/2026 13:41:36] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:36,936] - Broken pipe from ('127.0.0.1', 55292)
+[03/Dec/2026 13:41:37] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:37,952] - Broken pipe from ('127.0.0.1', 55298)
+[03/Dec/2026 13:41:38] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:39] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:39,970] - Broken pipe from ('127.0.0.1', 53280)
+[03/Dec/2026 13:41:40] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:40,980] - Broken pipe from ('127.0.0.1', 53290)
+[03/Dec/2026 13:41:41] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:42] "GET / HTTP/1.1" 404 179
+[03/Dec/2026 13:41:47] "OPTIONS /api/auth/me/ HTTP/1.1" 200 0
+[03/Dec/2026 13:41:47] "GET /api/auth/me/ HTTP/1.1" 200 288
+[03/Dec/2026 13:41:47] "GET /api/auth/me/ HTTP/1.1" 200 288
+[03/Dec/2026 13:41:47] "OPTIONS /api/equipment/nearby/?lat=18.5912&lng=73.7389&radius=25&category=&max_price=3000&availability=all&sort_by=distance HTTP/1.1" 200 0
+[03/Dec/2026 13:41:47] "OPTIONS /api/weather/?lat=18.5912&lng=73.7389&location=Suresh+Patil+Farm%2C+Maan%2C+Hinjawadi%2C+Pune+%2814.5+Acres%2C+Sugarcane%2FPaddy%29 HTTP/1.1" 200 0
+[03/Dec/2026 13:41:47] "OPTIONS /api/payments/history/ HTTP/1.1" 200 0
+[03/Dec/2026 13:41:47] "OPTIONS /api/dashboard/farmer/ HTTP/1.1" 200 0
+[03/Dec/2026 13:41:47] "GET /api/weather/?lat=18.5912&lng=73.7389&location=Suresh+Patil+Farm%2C+Maan%2C+Hinjawadi%2C+Pune+%2814.5+Acres%2C+Sugarcane%2FPaddy%29 HTTP/1.1" 200 1055
+[03/Dec/2026 13:41:47] "GET /api/payments/history/ HTTP/1.1" 200 1387
+[03/Dec/2026 13:41:47] "GET /api/dashboard/farmer/ HTTP/1.1" 200 638
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.end_date received a naive datetime (2026-12-03 13:41:47.423232) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.start_date received a naive datetime (2026-12-03 13:41:47.423239) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.end_date received a naive datetime (2026-12-03 13:41:47.430330) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.start_date received a naive datetime (2026-12-03 13:41:47.430333) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.end_date received a naive datetime (2026-12-03 13:41:47.433742) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.start_date received a naive datetime (2026-12-03 13:41:47.433746) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.end_date received a naive datetime (2026-12-03 13:41:47.441874) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.start_date received a naive datetime (2026-12-03 13:41:47.441876) while time zone support is active.
+  warnings.warn(
+[03/Dec/2026 13:41:47] "GET /api/weather/?lat=18.5912&lng=73.7389&location=Suresh+Patil+Farm%2C+Maan%2C+Hinjawadi%2C+Pune+%2814.5+Acres%2C+Sugarcane%2FPaddy%29 HTTP/1.1" 200 1055
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.end_date received a naive datetime (2026-12-03 13:41:47.446727) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.start_date received a naive datetime (2026-12-03 13:41:47.446731) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.end_date received a naive datetime (2026-12-03 13:41:47.451754) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.start_date received a naive datetime (2026-12-03 13:41:47.451759) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.end_date received a naive datetime (2026-12-03 13:41:47.455997) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.start_date received a naive datetime (2026-12-03 13:41:47.456001) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.end_date received a naive datetime (2026-12-03 13:41:47.467052) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.start_date received a naive datetime (2026-12-03 13:41:47.467056) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.end_date received a naive datetime (2026-12-03 13:41:47.474593) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.start_date received a naive datetime (2026-12-03 13:41:47.474603) while time zone support is active.
+  warnings.warn(
+[03/Dec/2026 13:41:47] "GET /api/equipment/nearby/?lat=18.5912&lng=73.7389&radius=25&category=&max_price=3000&availability=all&sort_by=distance HTTP/1.1" 200 14010
+[03/Dec/2026 13:41:47] "GET /api/payments/history/ HTTP/1.1" 200 1387
+[03/Dec/2026 13:41:47] "GET /api/dashboard/farmer/ HTTP/1.1" 200 638
+[03/Dec/2026 13:41:47] "OPTIONS /api/notifications/ HTTP/1.1" 200 0
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.end_date received a naive datetime (2026-12-03 13:41:47.538168) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.start_date received a naive datetime (2026-12-03 13:41:47.538180) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.end_date received a naive datetime (2026-12-03 13:41:47.545010) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.start_date received a naive datetime (2026-12-03 13:41:47.545015) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.end_date received a naive datetime (2026-12-03 13:41:47.549566) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.start_date received a naive datetime (2026-12-03 13:41:47.549571) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.end_date received a naive datetime (2026-12-03 13:41:47.554726) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.start_date received a naive datetime (2026-12-03 13:41:47.554733) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.end_date received a naive datetime (2026-12-03 13:41:47.559839) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.start_date received a naive datetime (2026-12-03 13:41:47.559844) while time zone support is active.
+  warnings.warn(
+[03/Dec/2026 13:41:47] "GET /api/notifications/ HTTP/1.1" 200 190
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.end_date received a naive datetime (2026-12-03 13:41:47.570853) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.start_date received a naive datetime (2026-12-03 13:41:47.570859) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.end_date received a naive datetime (2026-12-03 13:41:47.577347) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.start_date received a naive datetime (2026-12-03 13:41:47.577351) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.end_date received a naive datetime (2026-12-03 13:41:47.583120) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.start_date received a naive datetime (2026-12-03 13:41:47.583127) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.end_date received a naive datetime (2026-12-03 13:41:47.587553) while time zone support is active.
+  warnings.warn(
+/home/aniket/Documents/Programming_Languages/AgriRent/agrirent/.venv/lib/python3.13/site-packages/django/db/models/fields/__init__.py:1655: RuntimeWarning: DateTimeField Booking.start_date received a naive datetime (2026-12-03 13:41:47.587559) while time zone support is active.
+  warnings.warn(
+[03/Dec/2026 13:41:47] "GET /api/equipment/nearby/?lat=18.5912&lng=73.7389&radius=25&category=&max_price=3000&availability=all&sort_by=distance HTTP/1.1" 200 14010
+[03/Dec/2026 13:41:47] "GET /api/notifications/ HTTP/1.1" 200 190
+[03/Dec/2026 13:41:47] "OPTIONS /api/equipment/ HTTP/1.1" 200 0
+[03/Dec/2026 13:41:47] "GET /api/equipment/ HTTP/1.1" 200 67295
+[03/Dec/2026 13:41:47] "OPTIONS /api/bookings/ HTTP/1.1" 200 0
+[03/Dec/2026 13:41:47] "GET /api/bookings/ HTTP/1.1" 200 9178
+[03/Dec/2026 13:41:47] "GET /api/equipment/ HTTP/1.1" 200 67295
+[03/Dec/2026 13:41:47] "GET /api/weather/?lat=18.5912&lng=73.7389&location=Suresh+Patil+Farm%2C+Maan%2C+Hinjawadi%2C+Pune+%2814.5+Acres%2C+Sugarcane%2FPaddy%29 HTTP/1.1" 200 1055
+[03/Dec/2026 13:41:47] "GET /api/bookings/ HTTP/1.1" 200 9178
+[03/Dec/2026 13:41:47] "GET /api/weather/?lat=18.5912&lng=73.7389&location=Suresh+Patil+Farm%2C+Maan%2C+Hinjawadi%2C+Pune+%2814.5+Acres%2C+Sugarcane%2FPaddy%29 HTTP/1.1" 200 1055
+[03/Dec/2026 13:41:47] "OPTIONS /api/govt-schemes/ HTTP/1.1" 200 0
+[03/Dec/2026 13:41:47] "GET /api/govt-schemes/ HTTP/1.1" 200 820
+[03/Dec/2026 13:41:47] "GET /api/govt-schemes/ HTTP/1.1" 200 820
+[03/Dec/2026 13:41:52] "OPTIONS /api/payments/razorpay/order/ HTTP/1.1" 200 0
+[03/Dec/2026 13:41:53] "POST /api/payments/razorpay/order/ HTTP/1.1" 200 362
+[03/Dec/2026 13:46:37] "OPTIONS /api/payments/razorpay/verify/ HTTP/1.1" 200 0
+[03/Dec/2026 13:46:38] "POST /api/payments/razorpay/verify/ HTTP/1.1" 200 3085
+[03/Dec/2026 13:46:38] "GET /api/payments/history/ HTTP/1.1" 200 2023
+[03/Dec/2026 13:46:38] "GET /api/dashboard/farmer/ HTTP/1.1" 200 850
+[03/Dec/2026 13:46:38] "GET /api/notifications/ HTTP/1.1" 200 330
+[03/Dec/2026 13:46:38] "GET /api/payments/history/ HTTP/1.1" 200 2023
+[03/Dec/2026 13:46:38] "GET /api/equipment/ HTTP/1.1" 200 67295
+[03/Dec/2026 13:46:38] "GET /api/bookings/ HTTP/1.1" 200 9239
+[03/Dec/2026 13:46:38] "GET /api/weather/?lat=18.5912&lng=73.7389&location=Suresh+Patil+Farm%2C+Maan%2C+Hinjawadi%2C+Pune+%2814.5+Acres%2C+Sugarcane%2FPaddy%29 HTTP/1.1" 200 1055
+[03/Dec/2026 13:46:38] "GET /api/govt-schemes/ HTTP/1.1" 200 820
+[03/Dec/2026 13:54:33] "POST /api/payments/razorpay/order/ HTTP/1.1" 401 172
+[03/Dec/2026 13:54:33] "OPTIONS /api/auth/refresh/ HTTP/1.1" 200 0
+[03/Dec/2026 13:54:33] "POST /api/auth/refresh/ HTTP/1.1" 200 494
+[03/Dec/2026 13:54:34] "POST /api/payments/razorpay/order/ HTTP/1.1" 200 364
+[03/Dec/2026 13:54:49] "OPTIONS /api/payments/razorpay/cancel/ HTTP/1.1" 200 0
+[03/Dec/2026 13:54:49] "POST /api/payments/razorpay/cancel/ HTTP/1.1" 401 172
+[03/Dec/2026 13:54:49] "POST /api/auth/refresh/ HTTP/1.1" 200 494
+[03/Dec/2026 13:54:50] "POST /api/payments/razorpay/cancel/ HTTP/1.1" 200 3126
+[03/Dec/2026 13:54:50] "GET /api/payments/history/ HTTP/1.1" 401 172
+[03/Dec/2026 13:54:50] "POST /api/auth/refresh/ HTTP/1.1" 200 494
+[03/Dec/2026 13:54:50] "GET /api/payments/history/ HTTP/1.1" 200 2711
