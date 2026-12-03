@@ -204,9 +204,7 @@ npm ci
 npm run dev -- --host 0.0.0.0
 ```
 
-Vite serves the app at `http://localhost:5173` by default. For a normal local browser, the frontend's development API default (`http://127.0.0.1:8000`) can reach the local Django process. `frontend/.env.example` also sets `VITE_API_BASE_URL` to that local address; copying it is not required for the default local setup.
-
-**Remote preview / non-local browser warning:** `127.0.0.1` is interpreted by the browser as the browser user's own machine, not the sandbox or remote host running Django. Although Vite has a `/api` proxy configured, `AuthContext` currently constructs absolute API URLs in development by default, so that proxy is not used by the default API client. Set `VITE_API_BASE_URL` to a backend origin reachable from the browser, or change the client/proxy arrangement before using a remote preview. Also configure Django CORS/allowed hosts for that deployment; do not use localhost URLs in a remote browser.
+Vite serves the app at `http://localhost:5173` by default. The frontend uses same-origin `/api` requests unless `VITE_API_BASE_URL` is explicitly set; Vite proxies those requests to `AGRIRENT_BACKEND_ORIGIN` (default `http://127.0.0.1:8000`). This keeps localhost access inside the development server rather than in browser code, and works for local use as well as remote previews. Leave `frontend/.env.example`'s `VITE_API_BASE_URL` empty for the proxy setup. Set it only when the API is hosted at a separate origin reachable by the browser. For a remote preview, bind Vite to `0.0.0.0` and permit the preview host; configure Django host/security settings for the deployment. Same-origin proxy requests do not require browser CORS access to Django.
 
 ### Environment configuration
 
@@ -248,7 +246,19 @@ npm run lint
 - The frontend image builds static assets in the Docker build stage and serves them with default Nginx. Compose supplies `VITE_API_BASE_URL` as a runtime container environment value, which does not rewrite the already-built JavaScript bundle. The Nginx image has no `/api` reverse-proxy configuration, while the production Vite client defaults to relative `/api` requests. As checked in, the containerized frontend/backend API path is therefore not wired end-to-end without additional proxy/build configuration.
 - The backend Dockerfile also starts Django `runserver`; it is not a hardened production server configuration.
 
-The root `start.sh` helper expects a repository-root `.venv` (not the `backend/.venv` used in the manual setup), loads root/backend `.env` files, then launches both services. `stop.sh` can terminate any process listening on ports 8000 or 5173, even if it was not started by AgriRent. Review those scripts before using them on a shared machine. `restart.sh` calls the same stop/start helpers.
+The repository-root lifecycle commands are:
+
+```bash
+./start.sh
+./stop.sh
+./restart.sh
+```
+
+They locate the repository relative to the script, so they can be run from any working directory. The backend interpreter is selected from `AGRIRENT_PYTHON`, the repository `.venv`, `backend/.venv`, `backend/venv`, or an available `python3`/`python`; the selected interpreter must have Django installed. The frontend uses the local Vite CLI, so run `npm ci` in `frontend/` first. Optional `AGRIRENT_*` bind hosts, ports, health URLs, timeouts, Python/Node executables, and PID/log directories can be set in the shell or `backend/.env`; the defaults are Django at `127.0.0.1:8000` and Vite at `0.0.0.0:5173`. Vite uses strict-port mode, retains its Host-header protections while allowing the Arena preview suffix `.e2b.app`, and sends the backend proxy to `AGRIRENT_BACKEND_ORIGIN`, which must be an HTTP(S) origin without credentials, path, query, or fragment.
+
+The scripts keep separate `.pids/backend.pid`, `.pids/frontend.pid`, `.logs/backend.log`, and `.logs/frontend.log` runtime files; `.pids/` and `.logs/` are ignored by Git. Startup verifies Django's `/api/health/` response and Vite's root and `/@vite/client` response. PID files record the process start time as well as its PID. A stale or reused PID is removed without signaling the process; shutdown sends signals only to a PID whose command line and start time still match the expected AgriRent service. If a port is occupied by an unrecognized process, the scripts report the conflict and leave it untouched. `restart.sh` stops first and aborts rather than starting a duplicate when a service cannot be stopped safely.
+
+**Permanent maintenance rule:** whenever code, configuration, dependencies, ports, or project paths change, review `start.sh`, `stop.sh`, and `restart.sh` for compatibility; update any affected behavior and run shell syntax plus relevant lifecycle smoke tests before considering the change complete.
 
 ## Operational and security checklist
 

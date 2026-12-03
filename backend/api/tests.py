@@ -57,7 +57,8 @@ class OperatorModuleTests(TestCase):
             address='Coimbatore Central',
             owner=self.owner,
             is_available=True,
-            is_verified=True
+            is_verified=True,
+            approval_status='Approved'
         )
 
     def _create_payment_test_booking(self):

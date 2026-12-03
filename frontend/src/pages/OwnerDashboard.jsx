@@ -42,6 +42,8 @@ const handleImageError = (e, category) => {
   e.target.src = localUrl;
 };
 
+const getApprovalStatus = (listing) => listing.approval_status || (listing.is_verified ? 'Approved' : 'Pending');
+
 export default function OwnerDashboard() {
   const { apiFetch, user } = useAuth();
   const { t } = useLanguage();
@@ -91,7 +93,7 @@ export default function OwnerDashboard() {
       // 1. Load Listings
       const listingsData = await apiFetch('/api/equipment/');
       // Filter listings owned by current user
-      const myListings = listingsData.filter(l => l.owner === user?.id);
+      const myListings = (listingsData || []).filter(listing => String(listing.owner) === String(user?.id));
       setListings(myListings);
 
       // 2. Load Bookings
@@ -119,6 +121,45 @@ export default function OwnerDashboard() {
   useEffect(() => {
     loadOwnerData();
   }, []);
+
+  // Approval decisions are made by an administrator in a separate session.
+  // Refresh only when approval state changes, and also refresh when this tab regains focus.
+  useEffect(() => {
+    let disposed = false;
+    const refreshListingApprovals = async () => {
+      try {
+        const listingsData = await apiFetch('/api/equipment/');
+        if (disposed) return;
+        const ownerListings = (listingsData || []).filter(listing => String(listing.owner) === String(user?.id));
+        setListings(current => {
+          const statusChanged = current.length !== ownerListings.length || ownerListings.some(listing => {
+            const previous = current.find(item => String(item.id) === String(listing.id));
+            return !previous || getApprovalStatus(previous) !== getApprovalStatus(listing) ||
+              (previous.rejection_reason || '') !== (listing.rejection_reason || '');
+          });
+          return statusChanged ? ownerListings : current;
+        });
+        try {
+          const updatedNotifications = await apiFetch('/api/notifications/');
+          if (!disposed) setNotifications(updatedNotifications || []);
+        } catch (notificationError) {
+          console.warn('Could not refresh owner approval notifications:', notificationError);
+        }
+      } catch (error) {
+        console.warn('Could not refresh equipment approval statuses:', error);
+      }
+    };
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') refreshListingApprovals();
+    };
+    const intervalId = window.setInterval(refreshWhenVisible, 15000);
+    window.addEventListener('focus', refreshListingApprovals);
+    return () => {
+      disposed = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', refreshListingApprovals);
+    };
+  }, [apiFetch, user?.id]);
 
   useEffect(() => {
     const handleNewMessage = (e) => {
@@ -178,20 +219,24 @@ export default function OwnerDashboard() {
         image_url: imageUrl || getFallbackImage(category),
       };
 
+      let savedListing;
       if (editingListing) {
-        await apiFetch(`/api/equipment/${editingListing.id}/`, {
+        savedListing = await apiFetch(`/api/equipment/${editingListing.id}/`, {
           method: 'PUT',
           body: JSON.stringify(payload)
         });
       } else {
-        await apiFetch('/api/equipment/', {
+        savedListing = await apiFetch('/api/equipment/', {
           method: 'POST',
           body: JSON.stringify(payload)
         });
       }
 
+      if (!editingListing && savedListing) {
+        setListings(current => [savedListing, ...current.filter(listing => String(listing.id) !== String(savedListing.id))]);
+      }
       setShowAddModal(false);
-      loadOwnerData();
+      await loadOwnerData();
     } catch (err) {
       alert("Submission failed: " + err.message);
     } finally {
@@ -834,13 +879,17 @@ export default function OwnerDashboard() {
                     style={{ width: '120px', height: '90px', objectFit: 'cover' }}
                     className="rounded-lg shadow-sm"
                   />
-                  {item.is_verified ? (
+                  {getApprovalStatus(item) === 'Approved' ? (
                     <span className="absolute top-3 right-3 bg-emerald-600 text-white px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider shadow-md">
-                      Verified
+                      Approved
+                    </span>
+                  ) : getApprovalStatus(item) === 'Rejected' ? (
+                    <span className="absolute top-3 right-3 bg-rose-600 text-white px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider shadow-md flex items-center gap-1">
+                      <X className="w-3.5 h-3.5" /> Rejected
                     </span>
                   ) : (
                     <span className="absolute top-3 right-3 bg-amber-500 text-white px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider shadow-md flex items-center gap-1">
-                      <ShieldAlert className="w-3.5 h-3.5" /> Pending Verification
+                      <ShieldAlert className="w-3.5 h-3.5" /> Pending Approval
                     </span>
                   )}
                 </div>
@@ -849,6 +898,13 @@ export default function OwnerDashboard() {
                   <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">{item.category}</span>
                   <h4 className="font-bold text-base text-slate-800 dark:text-slate-100 leading-tight">{item.title}</h4>
                   <p className="text-xs text-slate-400 line-clamp-2">{item.description}</p>
+                  {getApprovalStatus(item) === 'Rejected' && item.rejection_reason && (
+                    <div className="mt-2 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/20 p-3 text-xs text-rose-800 dark:text-rose-300" role="status">
+                      <strong className="block mb-1">Admin rejection reason</strong>
+                      <span>{item.rejection_reason}</span>
+                      <span className="block mt-2 text-[11px]">Edit the listing details and save to resubmit it for approval.</span>
+                    </div>
+                  )}
                   
                   {/* AI Price Suggestion Banner */}
                   <div className="mt-3.5 p-2.5 bg-amber-50 dark:bg-slate-850/65 rounded-xl border border-amber-100 dark:border-slate-800/80 flex items-center justify-between gap-1 text-[11px]">

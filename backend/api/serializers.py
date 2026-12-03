@@ -160,12 +160,12 @@ class EquipmentSerializer(serializers.ModelSerializer):
             'id', 'title', 'category', 'description', 'rental_price_per_hour',
             'location_latitude', 'location_longitude', 'address', 'owner',
             'owner_name', 'owner_phone', 'owner_reliability', 'owner_kyc_status',
-            'image_url', 'is_available', 'is_verified', 'created_at', 'reviews',
-            'average_rating', 'service_history', 'maintenance_records', 'purchase_details',
+            'image_url', 'is_available', 'is_verified', 'approval_status', 'rejection_reason',
+            'created_at', 'reviews', 'average_rating', 'service_history', 'maintenance_records', 'purchase_details',
             'fuel_efficiency', 'breakdown_history', 'qr_code_data', 'sensor_temperature',
             'sensor_vibration', 'sensor_oil_level', 'last_sensor_update'
         )
-        read_only_fields = ('owner', 'is_verified')
+        read_only_fields = ('owner', 'is_verified', 'approval_status', 'rejection_reason')
 
     def get_average_rating(self, obj):
         ratings = obj.reviews.values_list('rating', flat=True)

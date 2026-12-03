@@ -108,7 +108,8 @@ def calculate_local_demand_factor(equipment, start_dt, end_dt, radius_km=35.0):
 
     # Find peer machines in radius
     peer_machines = Equipment.objects.filter(
-        category=equipment.category
+        category=equipment.category,
+        approval_status='Approved',
     ).exclude(id=equipment.id)
 
     nearby_peers = []
@@ -122,6 +123,7 @@ def calculate_local_demand_factor(equipment, start_dt, end_dt, radius_km=35.0):
     # Check active bookings in window for this category in cluster
     overlapping_cluster_bookings = Booking.objects.filter(
         equipment__category=equipment.category,
+        equipment__approval_status='Approved',
         status__in=['Pending', 'Approved', 'In Progress'],
         start_date__lt=end_dt,
         end_date__gt=start_dt
@@ -185,7 +187,10 @@ def generate_equipment_quote(
       6. Taxes (5% GST for Agri Rental)
       7. Quote Token & Expiry (15 minutes validity lock)
     """
-    equipment = Equipment.objects.select_related('owner').get(pk=equipment_id)
+    equipment = Equipment.objects.select_related('owner').get(
+        pk=equipment_id,
+        approval_status='Approved',
+    )
 
     # Parse and validate dates
     now = timezone.now()

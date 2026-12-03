@@ -434,6 +434,7 @@ def seed_db():
             image_url=data["image_url"],
             is_available=True,
             is_verified=True,
+            approval_status='Approved',
             service_history=json.dumps(service_logs),
             maintenance_records=json.dumps(maintenance_logs),
             breakdown_history=json.dumps(breakdown_logs),

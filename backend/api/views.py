@@ -5,6 +5,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 from django.contrib.auth import authenticate
 from django.contrib.auth.password_validation import validate_password
+from django.db import transaction
 from django.db.models import Sum, Count, Avg, Q
 from django.utils import timezone
 from datetime import datetime, timedelta
@@ -374,23 +375,37 @@ class EquipmentListCreateView(APIView):
     def get(self, request):
         category = request.query_params.get('category')
         search = request.query_params.get('search')
-        
-        listings = Equipment.objects.all()
+        listings = Equipment.objects.select_related('owner').all()
+
+        if request.user.is_authenticated and request.user.role == 'Admin':
+            pass
+        elif request.user.is_authenticated and request.user.role == 'Owner':
+            listings = listings.filter(owner=request.user)
+        else:
+            # Farmers, operators, and public visitors may only discover approved listings.
+            listings = listings.filter(approval_status='Approved')
+
         if category:
             listings = listings.filter(category=category)
         if search:
             listings = listings.filter(title__icontains=search)
-            
+
         serializer = EquipmentSerializer(listings, many=True)
         return Response(serializer.data)
 
     def post(self, request):
         if request.user.role not in ['Owner', 'Admin']:
             return Response({"error": "Only equipment owners or admins can list equipment."}, status=status.HTTP_403_FORBIDDEN)
-            
+
         serializer = EquipmentSerializer(data=request.data)
         if serializer.is_valid():
-            serializer.save(owner=request.user)
+            # Approval fields are explicit server-owned state, regardless of client input.
+            serializer.save(
+                owner=request.user,
+                approval_status='Pending',
+                is_verified=False,
+                rejection_reason='',
+            )
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -398,34 +413,53 @@ class EquipmentListCreateView(APIView):
 class EquipmentDetailView(APIView):
     permission_classes = [permissions.IsAuthenticatedOrReadOnly]
 
-    def get_object(self, pk):
+    def get_object(self, request, pk):
+        listings = Equipment.objects.select_related('owner')
+        if request.user.is_authenticated and request.user.role == 'Admin':
+            pass
+        elif request.user.is_authenticated and request.user.role == 'Owner':
+            listings = listings.filter(owner=request.user)
+        else:
+            listings = listings.filter(approval_status='Approved')
         try:
-            return Equipment.objects.get(pk=pk)
+            return listings.get(pk=pk)
         except Equipment.DoesNotExist:
             return None
 
     def get(self, request, pk):
-        equipment = self.get_object(pk)
+        equipment = self.get_object(request, pk)
         if not equipment:
-            return Response({"error": "Equipment not found."}, status=status.HTTP_444_NOT_FOUND if False else status.HTTP_404_NOT_FOUND)
+            return Response({"error": "Equipment not found."}, status=status.HTTP_404_NOT_FOUND)
         serializer = EquipmentSerializer(equipment)
         return Response(serializer.data)
 
     def put(self, request, pk):
-        equipment = self.get_object(pk)
+        equipment = self.get_object(request, pk)
         if not equipment:
             return Response({"error": "Equipment not found."}, status=status.HTTP_404_NOT_FOUND)
         if equipment.owner != request.user and request.user.role != 'Admin':
             return Response({"error": "Unauthorized change."}, status=status.HTTP_403_FORBIDDEN)
-            
+
         serializer = EquipmentSerializer(equipment, data=request.data, partial=True)
         if serializer.is_valid():
-            serializer.save()
+            reviewable_fields = (
+                'title', 'category', 'description', 'rental_price_per_hour',
+                'location_latitude', 'location_longitude', 'address', 'image_url',
+            )
+            listing_details_changed = any(
+                field in serializer.validated_data and getattr(equipment, field) != serializer.validated_data[field]
+                for field in reviewable_fields
+            )
+            if request.user.role == 'Owner' and equipment.approval_status in ('Approved', 'Rejected') and listing_details_changed:
+                # Material listing edits require a fresh review; this also lets owners resubmit rejected items.
+                serializer.save(approval_status='Pending', is_verified=False, rejection_reason='')
+            else:
+                serializer.save()
             return Response(serializer.data)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
     def delete(self, request, pk):
-        equipment = self.get_object(pk)
+        equipment = self.get_object(request, pk)
         if not equipment:
             return Response({"error": "Equipment not found."}, status=status.HTTP_404_NOT_FOUND)
         if equipment.owner != request.user and request.user.role != 'Admin':
@@ -438,12 +472,53 @@ class EquipmentDetailView(APIView):
 @permission_classes([permissions.IsAuthenticated])
 def verify_equipment_view(request, pk):
     if request.user.role != 'Admin':
-        return Response({"error": "Only Admins can verify equipment listings."}, status=status.HTTP_403_FORBIDDEN)
+        return Response({"error": "Only Admins can approve or reject equipment listings."}, status=status.HTTP_403_FORBIDDEN)
+
+    raw_action = request.data.get('action', request.data.get('status'))
+    action = str(raw_action or 'approve').strip().lower()
+    if action in ('approve', 'approved'):
+        next_status = 'Approved'
+        rejection_reason = ''
+    elif action in ('reject', 'rejected'):
+        next_status = 'Rejected'
+        rejection_reason = str(request.data.get('rejection_reason') or request.data.get('reason') or '').strip()
+        if not rejection_reason:
+            return Response({"error": "A rejection reason is required."}, status=status.HTTP_400_BAD_REQUEST)
+    else:
+        return Response({"error": "Action must be 'approve' or 'reject'."}, status=status.HTTP_400_BAD_REQUEST)
+
     try:
-        equipment = Equipment.objects.get(pk=pk)
-        equipment.is_verified = True
-        equipment.save()
-        return Response({"message": "Equipment listing verified successfully.", "is_verified": True})
+        with transaction.atomic():
+            equipment = Equipment.objects.select_for_update().select_related('owner').get(pk=pk)
+            if equipment.approval_status != 'Pending':
+                if equipment.approval_status == next_status:
+                    return Response({
+                        "message": f"Equipment listing is already {next_status.lower()}.",
+                        "approval_status": equipment.approval_status,
+                        "is_verified": equipment.is_verified,
+                        "rejection_reason": equipment.rejection_reason,
+                    }, status=status.HTTP_200_OK)
+                return Response({
+                    "error": f"Only pending listings can be reviewed; this listing is {equipment.approval_status.lower()}."
+                }, status=status.HTTP_409_CONFLICT)
+
+            equipment.approval_status = next_status
+            equipment.is_verified = next_status == 'Approved'
+            equipment.rejection_reason = rejection_reason
+            equipment.save(update_fields=['approval_status', 'is_verified', 'rejection_reason'])
+
+            if next_status == 'Approved':
+                notification_text = f'Your equipment listing "{equipment.title}" has been approved and is now visible to farmers.'
+            else:
+                notification_text = f'Your equipment listing "{equipment.title}" was rejected. Reason: {rejection_reason}'
+            Notification.objects.create(user=equipment.owner, content=notification_text)
+
+        return Response({
+            "message": f"Equipment listing {next_status.lower()} successfully.",
+            "approval_status": next_status,
+            "is_verified": equipment.is_verified,
+            "rejection_reason": equipment.rejection_reason,
+        }, status=status.HTTP_200_OK)
     except Equipment.DoesNotExist:
         return Response({"error": "Equipment not found."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -452,7 +527,7 @@ def verify_equipment_view(request, pk):
 @permission_classes([permissions.IsAuthenticated])
 def create_review_view(request, pk):
     try:
-        equipment = Equipment.objects.get(pk=pk)
+        equipment = Equipment.objects.get(pk=pk, approval_status='Approved')
     except Equipment.DoesNotExist:
         return Response({"error": "Equipment not found."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -498,10 +573,13 @@ class BookingListCreateView(APIView):
         quote_id = request.data.get('quote_id')
 
         try:
-            equipment = Equipment.objects.select_related('owner').get(pk=equipment_id)
+            equipment = Equipment.objects.select_related('owner').get(
+                pk=equipment_id,
+                approval_status='Approved',
+            )
         except Equipment.DoesNotExist:
             return Response({"error": "Equipment not found."}, status=status.HTTP_404_NOT_FOUND)
-            
+
         if not equipment.is_available:
             return Response({"error": "Equipment is not available currently."}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -836,7 +914,11 @@ def ai_assistant_chat_view(request):
         
     # Helper to look up active listings to inject real-time context
     def active_listings_lookup(loc_name):
-        listings = Equipment.objects.filter(address__icontains=loc_name, is_available=True)[:3]
+        listings = Equipment.objects.filter(
+            address__icontains=loc_name,
+            is_available=True,
+            approval_status='Approved',
+        )[:3]
         if listings:
             return ", ".join([f"{l.title} (₹{l.rental_price_per_hour}/hr)" for l in listings])
         return None
@@ -862,7 +944,7 @@ def farmer_dashboard_analytics(request):
     total_spent = float(captured_payments) if captured_payments > 0 else float(completed_cost)
     
     # Nearby equipment summary
-    nearby_total = Equipment.objects.filter(is_available=True).count()
+    nearby_total = Equipment.objects.filter(is_available=True, approval_status='Approved').count()
     
     # Notifications count
     unread_notifications = Notification.objects.filter(user=request.user, is_read=False).count()
@@ -942,7 +1024,7 @@ def admin_dashboard_analytics(request):
         "total_revenue": round(total_revenue, 2),
         "escrow_held": round(escrow_held, 2),
         "equipment_utilization_rate": utilization_rate,
-        "pending_verifications": equipment.filter(is_verified=False).count(),
+        "pending_verifications": equipment.filter(approval_status='Pending').count(),
         "open_tickets": tickets.filter(status='Open').count()
     })
 

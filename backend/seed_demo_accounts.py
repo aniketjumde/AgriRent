@@ -438,7 +438,9 @@ def seed_demo_accounts():
                     'address': eq['address'],
                     'image_url': eq['image_url'],
                     'is_available': True,
-                    'is_verified': True
+                    'is_verified': True,
+                    'approval_status': 'Approved',
+                    'rejection_reason': '',
                 }
             )
             eq_status = "Added" if eq_created else "Refreshed"

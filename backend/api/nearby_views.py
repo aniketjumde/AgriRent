@@ -54,7 +54,7 @@ def nearby_equipment_view(request):
         except (ValueError, TypeError):
             pass
 
-    queryset = Equipment.objects.all().select_related('owner')
+    queryset = Equipment.objects.filter(approval_status='Approved').select_related('owner')
 
     # Check category
     if category and category.lower() != 'all':
@@ -351,7 +351,10 @@ def check_equipment_availability_view(request):
         return Response({"error": "Both start_date and end_date are required."}, status=status.HTTP_400_BAD_REQUEST)
 
     try:
-        equipment = Equipment.objects.select_related('owner').get(pk=equipment_id)
+        equipment = Equipment.objects.select_related('owner').get(
+            pk=equipment_id,
+            approval_status='Approved',
+        )
     except Equipment.DoesNotExist:
         return Response({"error": f"Equipment #{equipment_id} not found."}, status=status.HTTP_404_NOT_FOUND)
 
