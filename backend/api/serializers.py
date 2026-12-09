@@ -216,6 +216,7 @@ class OperatorJobAssignmentSerializer(serializers.ModelSerializer):
     # Nested booking and equipment info
     booking_id = serializers.IntegerField(source='booking.id', read_only=True)
     booking_status = serializers.CharField(source='booking.status', read_only=True)
+    actions = serializers.SerializerMethodField()
     needs_reconciliation = serializers.SerializerMethodField()
     farmer_name = serializers.CharField(source='booking.farmer.username', read_only=True)
     farmer_phone = serializers.SerializerMethodField()
@@ -232,6 +233,10 @@ class OperatorJobAssignmentSerializer(serializers.ModelSerializer):
         'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED',
         'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS', 'COMPLETED',
     }
+
+    def get_actions(self, obj):
+        from .booking_eligibility import booking_actions
+        return booking_actions(obj.booking, getattr(self.context.get('request'), 'user', None))
 
     def get_needs_reconciliation(self, obj):
         from .workflow_service import ACTIVE_ASSIGNMENT_STATUSES, TERMINAL_BOOKING_STATUSES
@@ -279,7 +284,7 @@ class OperatorJobAssignmentSerializer(serializers.ModelSerializer):
     class Meta:
         model = OperatorJobAssignment
         fields = (
-            'id', 'booking', 'booking_id', 'booking_status', 'needs_reconciliation', 'operator', 'operator_name', 'operator_username',
+            'id', 'booking', 'booking_id', 'booking_status', 'needs_reconciliation', 'actions', 'operator', 'operator_name', 'operator_username',
             'operator_phone', 'operator_rating', 'status', 'compensation_amount',
             'pickup_latitude', 'pickup_longitude', 'pickup_address',
             'destination_latitude', 'destination_longitude', 'destination_address',
@@ -301,6 +306,7 @@ class BookingSerializer(serializers.ModelSerializer):
     equipment_details = EquipmentSerializer(source='equipment', read_only=True)
     operator_assigned_name = serializers.CharField(source='operator_assigned.username', read_only=True, default='')
     latest_assignment = serializers.SerializerMethodField()
+    actions = serializers.SerializerMethodField()
     farm_latitude = serializers.SerializerMethodField()
     farm_longitude = serializers.SerializerMethodField()
     farm_address = serializers.SerializerMethodField()
@@ -317,12 +323,16 @@ class BookingSerializer(serializers.ModelSerializer):
             'status', 'total_cost', 'delivery_option', 'notes', 'created_at', 'quote_id', 'quote_expires_at',
             'escrow_status', 'payment_status', 'razorpay_order_id', 'razorpay_payment_id', 'paid_at', 'micro_rental_shared', 'insurance_opt_in',
             'insurance_claim_status', 'requires_operator', 'selected_operator_profile', 'operator_assigned',
-            'operator_assigned_name', 'latest_assignment',
+            'operator_assigned_name', 'latest_assignment', 'actions',
             'before_rental_image', 'after_rental_image',
             'damage_severity', 'damage_dispute_report', 'blockchain_contract_hash',
             'blockchain_ipfs_hash', 'carbon_saved_kg'
         )
         read_only_fields = ('farmer', 'total_cost', 'selected_operator_profile')
+
+    def get_actions(self, obj):
+        from .booking_eligibility import booking_actions
+        return booking_actions(obj, getattr(self.context.get('request'), 'user', None))
 
     def _farm_location_is_shareable(self, obj):
         request = self.context.get('request')

@@ -1,3 +1,4 @@
+from .geocoding_views import geocode_view
 from .health_views import health_check_view
 from .upload_views import upload_equipment_image_view
 from .nearby_views import nearby_equipment_view, validate_cart_booking_view, calculate_price_quote_view, check_equipment_availability_view
@@ -35,6 +36,9 @@ urlpatterns = [
 
     # Equipment Image Upload API
     path('storage/upload/', upload_equipment_image_view, name='storage-upload'),
+
+    # Explicit, user-initiated farm address lookup
+    path('location/geocode/', geocode_view, name='farm-geocode'),
 
     # Nearby Equipment & Smart Cart APIs
     path('equipment/nearby/', nearby_equipment_view, name='nearby-equipment'),

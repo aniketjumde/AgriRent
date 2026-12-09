@@ -515,11 +515,6 @@ def razorpay_create_order_view(request):
         return Response({"error": "booking_id is required."}, status=status.HTTP_400_BAD_REQUEST)
 
     try:
-        client = get_razorpay_client()
-    except PaymentConfigurationError:
-        return _configuration_error_response()
-
-    try:
         with transaction.atomic():
             try:
                 booking = Booking.objects.select_for_update().select_related(
@@ -530,28 +525,14 @@ def razorpay_create_order_view(request):
 
             if booking.farmer_id != request.user.id and request.user.role != "Admin":
                 return Response({"error": "Unauthorized access to this booking."}, status=status.HTTP_403_FORBIDDEN)
-            settled_transaction_exists = booking.payment_transactions.filter(
-                status__in=["Captured", "Authorized", "Refund Pending", "Refunded"]
-            ).exists()
-            if settled_transaction_exists or booking.payment_status in {"Captured", "Authorized", "Refund Pending", "Refunded"}:
-                return Response(
-                    {"error": "This booking already has a paid or unsettled payment.", "payment_status": booking.payment_status},
-                    status=status.HTTP_409_CONFLICT,
-                )
-            if booking.status in {"Cancelled", "Rejected"}:
-                return Response({"error": "A cancelled or rejected booking cannot be paid."}, status=status.HTTP_409_CONFLICT)
-            if booking.status not in {"Approved", "Awaiting Dispatch", "In Transit", "Arrived"}:
-                return Response({"error": "Payment is available only after owner approval and before field service starts."}, status=status.HTTP_409_CONFLICT)
-            if booking.requires_operator:
-                accepted_assignment = booking.operator_assignments.filter(
-                    operator__user_id=booking.operator_assigned_id,
-                    status__in=[
-                        "ACCEPTED", "TRAVELLING_TO_PICKUP", "ARRIVED_AT_PICKUP",
-                        "MACHINE_COLLECTED", "TRAVELLING_TO_FARM", "ARRIVED_AT_FARM",
-                    ],
-                ).exists()
-                if not accepted_assignment or not booking.operator_assigned_id:
-                    return Response({"error": "The requested Operator must accept before payment."}, status=status.HTTP_409_CONFLICT)
+            from .booking_eligibility import payment_reason
+            reason = payment_reason(booking)
+            if reason:
+                return Response({"error": reason, "payment_status": booking.payment_status}, status=status.HTTP_409_CONFLICT)
+            try:
+                client = get_razorpay_client()
+            except PaymentConfigurationError:
+                return _configuration_error_response()
 
             try:
                 amount_in_paise = _to_paise(booking.total_cost)

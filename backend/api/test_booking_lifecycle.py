@@ -227,6 +227,11 @@ class BookingLifecycleTestCase(TestCase):
         PaymentTransaction.objects.create(booking=booking, farmer=self.farmer,
             razorpay_order_id='order_no_operator_fixture', razorpay_payment_id='pay_no_operator_fixture',
             amount=booking.total_cost, status='Captured')
+        too_early = self.client.patch(url, {'status': 'In Progress'}, format='json')
+        self.assertEqual(too_early.status_code, 400, too_early.data)
+        booking.start_date = timezone.now() - timezone.timedelta(minutes=1)
+        booking.end_date = timezone.now() + timezone.timedelta(hours=1)
+        booking.save(update_fields=['start_date', 'end_date'])
         for state in ('In Progress', 'Completed', 'Closed'):
             result = self.client.patch(url, {'status': state}, format='json')
             self.assertEqual(result.status_code, 200, result.data)

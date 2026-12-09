@@ -34,8 +34,8 @@ def nearby_equipment_view(request):
     - Dynamic live pricing estimate and operator availability in the cluster
     """
     try:
-        farmer_lat = float(request.query_params.get('lat', 18.5204))
-        farmer_lng = float(request.query_params.get('lng', 73.8567))
+        farmer_lat = float(request.query_params.get('lat'))
+        farmer_lng = float(request.query_params.get('lng'))
         radius_km = float(request.query_params.get('radius', 50))
     except (ValueError, TypeError):
         return Response({"error": "lat, lng and radius must be valid numbers."}, status=status.HTTP_400_BAD_REQUEST)

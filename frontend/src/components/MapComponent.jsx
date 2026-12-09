@@ -73,6 +73,10 @@ export default function MapComponent({
   const farmerMarkerRef = useRef(null);
   const radiusCircleRef = useRef(null);
   const hadFarmLocationRef = useRef(false);
+  const locationChangeRef = useRef(onLocationChange);
+  const draggableRef = useRef(isDraggableFarm);
+  locationChangeRef.current = onLocationChange;
+  draggableRef.current = isDraggableFarm;
 
   const farmCoordinates = getValidCoordinates(userLocation);
   const hasFarmLocation = Boolean(farmCoordinates);
@@ -86,12 +90,12 @@ export default function MapComponent({
     if (!mapRef.current) {
       const mapInstance = L.map(containerRef.current, {
         zoomControl: false,
-        attributionControl: false
+        attributionControl: true
       }).setView([lat, lng], hasFarmLocation ? 12 : 5);
 
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         maxZoom: 19,
-        attribution: '&copy; OpenStreetMap'
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
       }).addTo(mapInstance);
 
       L.control.zoom({
@@ -100,8 +104,8 @@ export default function MapComponent({
 
       // Handle map clicks to relocate farm if editable
       mapInstance.on('click', (e) => {
-        if (onLocationChange) {
-          onLocationChange({
+        if (draggableRef.current && locationChangeRef.current) {
+          locationChangeRef.current({
             latitude: parseFloat(e.latlng.lat.toFixed(6)),
             longitude: parseFloat(e.latlng.lng.toFixed(6))
           });
@@ -135,7 +139,7 @@ export default function MapComponent({
       hadFarmLocationRef.current = false;
       return;
     }
-    if (!hadFarmLocationRef.current) map.setView([lat, lng], 12);
+    if (!hadFarmLocationRef.current || !map.getBounds().contains([lat, lng])) map.setView([lat, lng], 12);
     hadFarmLocationRef.current = true;
 
     // Add draggable farm service-point pin only after the Farmer supplies coordinates.
@@ -157,8 +161,8 @@ export default function MapComponent({
 
     farmerMarker.on('dragend', (e) => {
       const pos = e.target.getLatLng();
-      if (onLocationChange) {
-        onLocationChange({
+      if (locationChangeRef.current) {
+        locationChangeRef.current({
           latitude: parseFloat(pos.lat.toFixed(6)),
           longitude: parseFloat(pos.lng.toFixed(6))
         });
@@ -196,11 +200,12 @@ export default function MapComponent({
       const isAvail = listing.effective_available ?? listing.is_available;
       const marker = L.marker([eqLat, eqLng], {
         icon: createEquipmentMarker(listing.category, isAvail),
+        bubblingMouseEvents: false,
         title: listing.title
       }).addTo(map);
 
       // Distance calculation
-      const dist = listing.distance_km !== undefined ? listing.distance_km : (
+      const dist = !hasFarmLocation ? null : listing.distance_km !== undefined ? listing.distance_km : (
         (6371 * 2 * Math.atan2(
           Math.sqrt(Math.sin(((eqLat - lat)*Math.PI/180)/2)**2 + Math.cos(lat*Math.PI/180)*Math.cos(eqLat*Math.PI/180)*Math.sin(((eqLng - lng)*Math.PI/180)/2)**2),
           Math.sqrt(1 - (Math.sin(((eqLat - lat)*Math.PI/180)/2)**2 + Math.cos(lat*Math.PI/180)*Math.cos(eqLat*Math.PI/180)*Math.sin(((eqLng - lng)*Math.PI/180)/2)**2))
@@ -216,7 +221,7 @@ export default function MapComponent({
           }">
             ${isAvail ? '● Available' : '● In Use / Reserved'}
           </span>
-          <span class="text-[11px] font-bold text-blue-600">${dist} km away</span>
+          <span class="text-[11px] font-bold text-blue-600">${dist == null ? 'Farm point not set' : `${dist} km away`}</span>
         </div>
         <h4 class="font-bold text-sm leading-tight text-slate-900 dark:text-white mb-1">${listing.title}</h4>
         <p class="text-xs text-slate-500 mb-2">${listing.category} • ${listing.address || 'Local Hub'}</p>

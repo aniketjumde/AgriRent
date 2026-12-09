@@ -35,10 +35,8 @@ def resolve_booking_escrow_status(booking, *, completed=False):
 
 
 def _has_verified_capture(booking):
-    return PaymentTransaction.objects.filter(
-        booking=booking,
-        status='Captured',
-    ).exclude(error_code='DUPLICATE_CAPTURE').exists()
+    from .booking_eligibility import verified_capture
+    return verified_capture(booking)
 
 
 def _has_active_assignment(booking):
@@ -126,8 +124,10 @@ def transition_booking_status(booking, new_status, actor_user, reason=''):
                     raise BookingTransitionError('The operator assignment must be at IN_PROGRESS before service starts.')
             elif not (owner or farmer or admin):
                 raise PermissionDenied('Only the booking Farmer, equipment Owner, or Admin can start service.')
-            if not _has_verified_capture(locked):
-                raise BookingTransitionError('A verified captured payment is required before service can start.')
+            from .booking_eligibility import start_reason
+            reason = start_reason(locked)
+            if reason:
+                raise BookingTransitionError(reason)
         elif new_status == 'Completed':
             if locked.requires_operator:
                 if not (operator or admin):
@@ -213,8 +213,13 @@ def sync_booking_status_from_assignment(assignment, target_status, actor_user):
         raise BookingTransitionError(
             f"Operator milestone {target_status} cannot transition booking from '{booking.status}' to '{next_status}'."
         )
-    if next_status == 'In Progress' and not _has_verified_capture(booking):
-        raise BookingTransitionError('A verified captured payment is required before service can start.')
+    if next_status == 'In Progress':
+        from .booking_eligibility import verified_capture
+        if not verified_capture(booking):
+            raise BookingTransitionError('A verified captured payment is required before service can start.')
+        now = timezone.now()
+        if booking.start_date >= booking.end_date or not booking.start_date <= now < booking.end_date:
+            raise BookingTransitionError('Service can start only during the booked time window.')
     if next_status == 'Completed' and not _has_verified_capture(booking):
         raise BookingTransitionError('A verified captured payment is required before service can complete.')
     old_status = booking.status

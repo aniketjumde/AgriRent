@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Search, Filter, Compass, Tractor, Bot, HelpCircle, MessageCircle, Mic, Star, Sparkles, X, Calendar, MapPin, RefreshCw, Send, Check, Info, ShieldAlert, ShoppingBag, Truck, CalendarDays, ArrowLeft, Bookmark, Clock, FileText, Receipt, CheckCircle2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -9,15 +9,6 @@ import EquipmentDetailDrawer from '../components/EquipmentDetailDrawer';
 import BookingReviewModal from '../components/BookingReviewModal';
 import OperatorRouteMap from '../components/OperatorRouteMap';
 import VoiceBookingModal from '../components/VoiceBookingModal';
-
-const isLocalMockMode = (token) => {
-  if (String(token || '').startsWith('mock-')) return true;
-  try {
-    return localStorage.getItem('agrirent_use_mock_mode') === 'true';
-  } catch {
-    return false;
-  }
-};
 
 const getFallbackImage = (category) => {
   const cat = String(category || '').trim().toUpperCase();
@@ -57,6 +48,17 @@ const handleImageError = (e, category) => {
   console.warn(`[handleImageError] Failed to load remote image for "${category}" (URL: "${e.target.src}"). Falling back to local: "${localUrl}"`);
   e.target.src = localUrl;
 };
+
+// Cart items survive sessions, but farm coordinates and address must not.
+const stripCartLocation = (item) => {
+  const { farmer_lat, farmer_lng, farm_latitude, farm_longitude, latitude, longitude, lat, lng,
+    farm_address, farmer_address, farmer_location, quote_id, quote_expires_at, ...safe } = item;
+  return safe;
+};
+const cartItemsForLocation = (items, location) => items.map(item => ({
+  ...stripCartLocation(item), farmer_lat: location.latitude, farmer_lng: location.longitude,
+  farm_address: String(location.address || '').trim()
+}));
 
 export default function FarmerDashboard() {
   const { apiFetch, user, token } = useAuth();
@@ -106,26 +108,8 @@ export default function FarmerDashboard() {
   const [requiresOperator, setRequiresOperator] = useState(false);
   const [paymentsList, setPaymentsList] = useState([]);
   
-  // Pune Pre-configured Farmer Locations
-  const PUNE_FARM_PRESETS = {
-    'farmer_suresh': { latitude: 18.5912, longitude: 73.7389, address: "Suresh Patil Farm, Maan, Hinjawadi, Pune (14.5 Acres, Sugarcane/Paddy)" },
-    'farmer_anita': { latitude: 18.5987, longitude: 73.7656, address: "Anita Deshmukh Farm, Kaspate Wasti, Wakad, Pune (8.2 Acres, Wheat/Vegetables)" },
-    'farmer_vikram': { latitude: 18.5590, longitude: 73.7868, address: "Vikram Shinde Farm, Sus Road, Baner, Pune (22.0 Acres, Soybean/Gram)" },
-    'farmer_priya': { latitude: 18.5089, longitude: 73.9259, address: "Priya Kadam Farm, Manjari, Hadapsar, Pune (6.5 Acres, Floriculture/Vegetables)" },
-    'farmer_ramesh': { latitude: 18.5808, longitude: 73.9787, address: "Ramesh Jadhav Farm, Bakori Road, Wagholi, Pune (18.0 Acres, Sugarcane/Bajra)" }
-  };
-
-  // Use profile coordinates when available; demo presets are restricted to local mock sessions.
-  const localMockMode = isLocalMockMode(token);
-  const [farmerLocation, setFarmerLocation] = useState(() => {
-    const demoLocation = localMockMode && user?.username ? PUNE_FARM_PRESETS[user.username] : null;
-    if (demoLocation) return demoLocation;
-    return {
-      latitude: user?.farm_latitude ?? '',
-      longitude: user?.farm_longitude ?? '',
-      address: user?.farm_address ?? ''
-    };
-  });
+  // Farm coordinates remain in component memory until explicitly submitted in a booking.
+  const [farmerLocation, setFarmerLocation] = useState({ latitude: '', longitude: '', address: '' });
   const farmerLatitude = Number(farmerLocation?.latitude);
   const farmerLongitude = Number(farmerLocation?.longitude);
   const hasFarmCoordinates = farmerLocation?.latitude !== null && farmerLocation?.latitude !== undefined &&
@@ -134,18 +118,27 @@ export default function FarmerDashboard() {
     Number.isFinite(farmerLongitude) && farmerLongitude >= -180 && farmerLongitude <= 180;
   const [gpsLoading, setGpsLoading] = useState(false);
   const [gpsError, setGpsError] = useState(null);
+  const [geocodeLoading, setGeocodeLoading] = useState(false);
+  const [geocodeError, setGeocodeError] = useState('');
+  const [addressQuery, setAddressQuery] = useState('');
+  const [addressResults, setAddressResults] = useState([]);
+  const locationVersion = useRef(0);
+  const geocodeTimer = useRef(null);
+  const geocodeCache = useRef(new Map());
+  useEffect(() => () => { locationVersion.current += 1; clearTimeout(geocodeTimer.current); }, []);
   const [searchRadiusKm, setSearchRadiusKm] = useState(25);
   const [availabilityFilter, setAvailabilityFilter] = useState('all'); // all, available, busy
   const [sortByFilter, setSortByFilter] = useState('distance'); // distance, price_low, price_high, rating
   const [nearbyListings, setNearbyListings] = useState([]);
   const [nearbyLoading, setNearbyLoading] = useState(false);
+  const nearbyRequestVersion = useRef(0);
   const [viewModeMobile, setViewModeMobile] = useState('both'); // 'map', 'list', 'both'
 
   // Smart Booking Cart State (persisted in localStorage)
   const [cartItems, setCartItems] = useState(() => {
     try {
       const saved = localStorage.getItem('agrirent_smart_cart');
-      return saved ? JSON.parse(saved) : [];
+      return saved ? JSON.parse(saved).map(stripCartLocation) : [];
     } catch (e) {
       return [];
     }
@@ -308,42 +301,101 @@ export default function FarmerDashboard() {
   // Save cart changes to localStorage
   useEffect(() => {
     try {
-      localStorage.setItem('agrirent_smart_cart', JSON.stringify(cartItems));
+      localStorage.setItem('agrirent_smart_cart', JSON.stringify(cartItems.map(stripCartLocation)));
     } catch (e) {
       console.warn("Could not save cart to storage:", e);
     }
   }, [cartItems]);
 
-  // Request Browser GPS
-  const requestBrowserGps = () => {
-    if (!navigator.geolocation) {
-      setGpsError("Geolocation is not supported by your browser.");
-      return;
+  const cancelLocationLookup = () => {
+    locationVersion.current += 1;
+    clearTimeout(geocodeTimer.current);
+    setGpsLoading(false);
+    setGeocodeLoading(false);
+    return locationVersion.current;
+  };
+
+  const reversePoint = (point, version) => {
+    setGeocodeError('');
+    setGeocodeLoading(true);
+    const key = `reverse:${point.latitude},${point.longitude}`;
+    geocodeTimer.current = setTimeout(async () => {
+      try {
+        let result = geocodeCache.current.get(key);
+        if (!result) {
+          result = await apiFetch('/api/location/geocode/', { method: 'POST', body: JSON.stringify({ action: 'reverse', ...point }) });
+          geocodeCache.current.set(key, result);
+        }
+        if (version !== locationVersion.current) return;
+        const address = String(result.address || '');
+        setFarmerLocation(prev => ({ ...prev, address: address.slice(0, 255) }));
+        if (address.length > 255) setGeocodeError('Address was shortened to fit the booking field; please review it.');
+      } catch (error) {
+        if (version === locationVersion.current) setGeocodeError(error.message || 'Address lookup failed; enter the address manually.');
+      } finally {
+        if (version === locationVersion.current) setGeocodeLoading(false);
+      }
+    }, 1200);
+  };
+
+  const selectFarmPoint = (point, address = '') => {
+    const version = cancelLocationLookup();
+    const latitude = Number(point.latitude), longitude = Number(point.longitude);
+    if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+      setGpsError('Invalid coordinates. Select a valid point.'); return;
     }
-    setGpsLoading(true);
+    const next = { latitude: Number(latitude.toFixed(6)), longitude: Number(longitude.toFixed(6)) };
     setGpsError(null);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const lat = parseFloat(pos.coords.latitude.toFixed(6));
-        const lng = parseFloat(pos.coords.longitude.toFixed(6));
-        setFarmerLocation(prev => ({
-          ...prev,
-          latitude: lat,
-          longitude: lng,
-          address: ''
-        }));
-        setGpsLoading(false);
-      },
-      (err) => {
-        setGpsLoading(false);
-        setGpsError("Location permission was denied or unavailable. Enter farm coordinates manually or click the map to set a service point.");
-      },
-      { enableHighAccuracy: true, timeout: 8000 }
-    );
+    setAddressResults([]);
+    setFarmerLocation({ ...next, address: address.slice(0, 255) });
+    if (address) {
+      setGeocodeError(address.length > 255 ? 'Address was shortened to fit the booking field; please review it.' : '');
+    } else reversePoint(next, version);
+  };
+
+  const requestBrowserGps = () => {
+    const version = cancelLocationLookup();
+    if (!navigator.geolocation) {
+      setGpsError('Geolocation is unavailable. Search an address or select a point on the map.'); return;
+    }
+    setGpsLoading(true); setGpsError(null);
+    navigator.geolocation.getCurrentPosition(pos => {
+      if (version !== locationVersion.current) return;
+      setGpsLoading(false);
+      selectFarmPoint({ latitude: pos.coords.latitude, longitude: pos.coords.longitude });
+    }, err => {
+      if (version !== locationVersion.current) return;
+      setGpsLoading(false);
+      setGpsError(err.code === 1 ? 'Location permission denied. Search an address or select a point on the map.' :
+        err.code === 3 ? 'Location request timed out. Retry, search an address or select the map.' :
+        'Location unavailable. Retry, search an address or select the map.');
+    }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+  };
+
+  const searchFarmAddress = async (event) => {
+    event.preventDefault();
+    const query = addressQuery.trim();
+    if (query.length < 3) { setGeocodeError('Enter at least three characters to search.'); return; }
+    const version = cancelLocationLookup();
+    setGeocodeError(''); setGeocodeLoading(true); setAddressResults([]);
+    try {
+      const key = `search:${query}`;
+      let result = geocodeCache.current.get(key);
+      if (!result) {
+        result = await apiFetch('/api/location/geocode/', { method: 'POST', body: JSON.stringify({ action: 'search', query }) });
+        geocodeCache.current.set(key, result);
+      }
+      if (version !== locationVersion.current) return;
+      setAddressResults(result.results || []);
+      if (!result.results?.length) setGeocodeError('No address found. Try a more detailed search or select the map.');
+    } catch (error) {
+      if (version === locationVersion.current) setGeocodeError(error.message || 'Address search failed. Select the map or enter coordinates manually.');
+    } finally { if (version === locationVersion.current) setGeocodeLoading(false); }
   };
 
   // Fetch nearby inventory only after the Farmer has explicitly supplied a valid location.
   const fetchNearbyEquipment = async (loc = farmerLocation, radius = searchRadiusKm, cat = categoryFilter, maxP = maxPriceFilter, avail = availabilityFilter, sort = sortByFilter) => {
+    const version = ++nearbyRequestVersion.current;
     const lat = Number(loc?.latitude);
     const lng = Number(loc?.longitude);
     if (loc?.latitude === null || loc?.latitude === undefined || String(loc.latitude).trim() === '' ||
@@ -354,6 +406,7 @@ export default function FarmerDashboard() {
       return;
     }
     setNearbyLoading(true);
+    setNearbyListings([]);
     try {
       const params = new URLSearchParams({
         lat: String(lat),
@@ -365,13 +418,14 @@ export default function FarmerDashboard() {
         sort_by: sort || 'distance'
       });
       const data = await apiFetch(`/api/equipment/nearby/?${params.toString()}`);
-      if (data && data.results) {
+      if (version === nearbyRequestVersion.current && data && data.results) {
         setNearbyListings(data.results);
       }
     } catch (e) {
+      if (version === nearbyRequestVersion.current) { setNearbyListings([]); setGpsError('Nearby equipment could not be loaded. Please retry.'); }
       console.warn("Failed fetching nearby equipment:", e);
     } finally {
-      setNearbyLoading(false);
+      if (version === nearbyRequestVersion.current) setNearbyLoading(false);
     }
   };
 
@@ -412,6 +466,7 @@ export default function FarmerDashboard() {
 
   const handleValidateCart = async () => {
     if (cartItems.length === 0) return;
+    if (!hasFarmCoordinates) { alert('Select a valid farm location before validating the cart.'); return; }
     setValidatingCart(true);
     try {
       const res = await apiFetch('/api/cart/validate/', {
@@ -420,7 +475,7 @@ export default function FarmerDashboard() {
           farmer_lat: farmerLocation.latitude,
           farmer_lng: farmerLocation.longitude,
           farm_address: farmerLocation.address || '',
-          items: cartItems
+          items: cartItemsForLocation(cartItems, farmerLocation)
         })
       });
 
@@ -445,6 +500,7 @@ export default function FarmerDashboard() {
 
   const handleProceedCartCheckout = async () => {
     if (cartItems.length === 0) return;
+    if (!hasFarmCoordinates) { alert('Select a valid farm location before validating the cart.'); return; }
     setValidatingCart(true);
     try {
       // Revalidate entire cart against backend dynamic pricing before booking creation
@@ -454,7 +510,7 @@ export default function FarmerDashboard() {
           farmer_lat: farmerLocation.latitude,
           farmer_lng: farmerLocation.longitude,
           farm_address: farmerLocation.address || '',
-          items: cartItems
+          items: cartItemsForLocation(cartItems, farmerLocation)
         })
       });
 
@@ -480,7 +536,8 @@ export default function FarmerDashboard() {
           next: Number(item.item_total ?? 0)
         }))
         .filter(({ previous, next }) => Math.round(previous * 100) !== Math.round(next * 100));
-      if (changedPrices.length) {
+      const locationChanged = cartItems.some(item => String(item.farmer_lat ?? '') !== String(farmerLocation.latitude) || String(item.farmer_lng ?? '') !== String(farmerLocation.longitude) || String(item.farm_address || '') !== String(farmerLocation.address || ''));
+      if (changedPrices.length || locationChanged) {
         setCartItems(valRes.items.map((item, index) => ({
           ...cartItems[index],
           ...item,
@@ -490,7 +547,7 @@ export default function FarmerDashboard() {
           `${item.equipment_title || 'Equipment'}: ₹${previous.toFixed(2)} → ₹${next.toFixed(2)}`
         ).join('\n');
         const accepted = window.confirm(
-          `The server recalculated the following item totals. Accept these prices and submit the whole cart?\n\n${changeSummary}`
+          `Review the current farm location (${farmerLocation.latitude}, ${farmerLocation.longitude}; ${farmerLocation.address || 'address not supplied'}) and the recalculated totals. Accept and submit the whole cart?\n\n${changeSummary || 'Prices unchanged.'}`
         );
         if (!accepted) return;
       }
@@ -547,6 +604,20 @@ export default function FarmerDashboard() {
       console.warn("Could not load payment history:", e);
     }
   };
+
+  useEffect(() => {
+    let disposed = false;
+    const refresh = async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const data = await apiFetch('/api/bookings/');
+        if (!disposed) setBookings(data || []);
+      } catch (error) { console.warn('Could not refresh bookings:', error); }
+    };
+    const timer = window.setInterval(refresh, 15000);
+    window.addEventListener('focus', refresh);
+    return () => { disposed = true; window.clearInterval(timer); window.removeEventListener('focus', refresh); };
+  }, [apiFetch]);
 
   const loadDashboardData = async () => {
     setLoading(true);
@@ -1697,13 +1768,16 @@ export default function FarmerDashboard() {
                 </div>
               )}
 
+              <p className="px-3 py-1 text-[10px] text-slate-500">Selecting a point requests an approximate address from OpenStreetMap Nominatim. You can edit it before booking.</p>
+              {geocodeLoading && <p role="status" className="px-3 text-xs text-slate-500">Looking up address…</p>}
+              {geocodeError && <p role="alert" className="px-3 text-xs text-amber-700">{geocodeError}</p>}
               {/* Leaflet Live Map */}
               <div className="flex-1 relative">
                 <MapComponent
-                  listings={nearbyListings.length > 0 ? nearbyListings : listings}
+                  listings={hasFarmCoordinates ? nearbyListings : listings}
                   userLocation={farmerLocation}
                   radiusKm={searchRadiusKm}
-                  onLocationChange={(newLoc) => setFarmerLocation(prev => ({ ...prev, ...newLoc }))}
+                  onLocationChange={selectFarmPoint}
                   onMarkerSelect={(item) => setDrawerEquipment(item)}
                   onBookClick={(item) => setDrawerEquipment(item)}
                 />
@@ -2187,7 +2261,7 @@ export default function FarmerDashboard() {
                       <div className="space-y-1 text-xs">
                         <h4 className="font-extrabold text-sm text-slate-805 dark:text-slate-105">{b.equipment_details?.title}</h4>
                         <p className="text-slate-450">Daily Rate: ₹{b.equipment_details?.rental_price_per_hour}/day • Option: <strong>{b.delivery_option}</strong></p>
-                        {b.notes && <p className="text-slate-455">Notes: <span className="italic">"{b.notes}"</span></p>}
+                        {b.actions?.pay?.reason && b.payment_status === 'Pending' && <p className="text-slate-455">Payment: {b.actions.pay.reason}</p>}
                         
                         <div className="flex flex-wrap gap-1.5 py-1">
                           <span className="px-2 py-0.5 rounded text-[8px] font-black uppercase bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
@@ -2248,7 +2322,7 @@ export default function FarmerDashboard() {
                       <span className="text-base font-black text-emerald-600">₹{b.total_cost}</span>
                       
                       <div className="flex gap-2">
-                        {!['Captured', 'Authorized', 'Refund Pending', 'Refunded'].includes(b.payment_status) && b.status !== 'Rejected' && b.status !== 'Cancelled' && (
+                        {b.actions?.pay?.allowed && (
                           <button
                             onClick={() => handlePayWithRazorpay(b)}
                             disabled={paymentLoadingId === b.id}
@@ -3050,47 +3124,63 @@ export default function FarmerDashboard() {
               </h3>
               <p className="text-[10px] text-slate-500">Location is not saved to your profile. It is sent when you request a quote or AI match; a submitted booking stores it on that booking for authorized participants.</p>
 
+              <p className="text-xs text-slate-500">GPS or map selection sends the selected point to OpenStreetMap Nominatim for an approximate address. Search sends your query to that provider. Review the result and add directions; no address is guaranteed. Map tiles are provided by OpenStreetMap contributors.</p>
+              <form onSubmit={searchFarmAddress} className="flex gap-2">
+                <input value={addressQuery} onChange={e => { cancelLocationLookup(); setAddressResults([]); setAddressQuery(e.target.value); }} maxLength={200} placeholder="Search a farm address" aria-label="Search a farm address" className="flex-1 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+                <button type="submit" disabled={geocodeLoading} className="px-4 rounded-xl bg-emerald-600 text-white font-bold disabled:opacity-50">Search</button>
+              </form>
+              {addressResults.length > 0 && <ul className="space-y-1" aria-label="Address search results">{addressResults.map((result, index) => <li key={`${result.latitude}-${result.longitude}-${index}`}><button type="button" className="w-full text-left p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800" onClick={() => selectFarmPoint(result, result.address)}>{result.address}</button></li>)}</ul>}
+              {geocodeLoading && <p role="status" className="text-xs text-slate-500">Looking up address…</p>}
+              {geocodeError && <p role="alert" className="text-xs text-amber-700">{geocodeError}</p>}
+              {gpsError && <p role="alert" className="text-xs text-amber-700">{gpsError}</p>}
+              <div className="h-[420px] rounded-xl overflow-hidden"><MapComponent userLocation={farmerLocation} onLocationChange={selectFarmPoint} radiusKm={searchRadiusKm} /></div>
+              <p className="text-xs text-slate-500">Click the map or drag the marker to adjust your farm point.</p>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="text-[10px] font-bold text-slate-400 uppercase">Farm Address or Service Directions</label>
+                  <label htmlFor="farm-address" className="text-[10px] font-bold text-slate-400 uppercase">Farm Address or Service Directions</label>
                   <input
+                    id="farm-address"
                     type="text"
                     maxLength={255}
                     value={farmerLocation?.address ?? ''}
-                    onChange={(e) => setFarmerLocation(prev => ({ ...prev, address: e.target.value }))}
+                    onChange={(e) => { cancelLocationLookup(); setFarmerLocation(prev => ({ ...prev, address: e.target.value })); }}
                     className="w-full mt-1 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold"
                   />
                 </div>
 
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="text-[10px] font-bold text-slate-400 uppercase">Latitude</label>
+                    <label htmlFor="farm-latitude" className="text-[10px] font-bold text-slate-400 uppercase">Latitude</label>
                     <input
+                      id="farm-latitude"
                       type="number"
                       step="0.000001"
                       min="-90"
                       max="90"
                       value={farmerLocation?.latitude ?? ''}
-                      onChange={(e) => setFarmerLocation(prev => ({ ...prev, latitude: e.target.value }))}
+                      onChange={(e) => { cancelLocationLookup(); setFarmerLocation(prev => ({ ...prev, latitude: e.target.value, address: '' })); }}
                       className="w-full mt-1 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-mono font-bold"
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] font-bold text-slate-400 uppercase">Longitude</label>
+                    <label htmlFor="farm-longitude" className="text-[10px] font-bold text-slate-400 uppercase">Longitude</label>
                     <input
+                      id="farm-longitude"
                       type="number"
                       step="0.000001"
                       min="-180"
                       max="180"
                       value={farmerLocation?.longitude ?? ''}
-                      onChange={(e) => setFarmerLocation(prev => ({ ...prev, longitude: e.target.value }))}
+                      onChange={(e) => { cancelLocationLookup(); setFarmerLocation(prev => ({ ...prev, longitude: e.target.value, address: '' })); }}
                       className="w-full mt-1 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-mono font-bold"
                     />
                   </div>
                 </div>
               </div>
 
-              <div className="pt-2">
+              <div className="pt-2 flex gap-2 flex-wrap">
+                <button type="button" disabled={!hasFarmCoordinates || geocodeLoading} onClick={() => selectFarmPoint({ latitude: farmerLatitude, longitude: farmerLongitude })} className="px-4 py-2 rounded-xl border border-slate-300 disabled:opacity-50">Look up entered coordinates</button>
                 <button
                   onClick={requestBrowserGps}
                   disabled={gpsLoading}
