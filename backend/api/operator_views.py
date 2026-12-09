@@ -1,5 +1,6 @@
 import math
 from datetime import datetime
+from decimal import Decimal
 from django.utils import timezone
 from django.db import transaction
 from django.db.models import Sum, Count, Q
@@ -10,12 +11,16 @@ from rest_framework.views import APIView
 
 from .models import (
     User, Equipment, Booking, Notification,
-    OperatorProfile, OperatorJobAssignment, JobStatusHistory
+    OperatorProfile, OperatorJobAssignment, JobStatusHistory, PaymentTransaction
 )
 from .serializers import (
     OperatorProfileSerializer, OperatorJobAssignmentSerializer, JobStatusHistorySerializer
 )
-from .workflow_service import resolve_booking_escrow_status
+from .workflow_service import (
+    resolve_booking_escrow_status, sync_booking_status_from_assignment,
+    BookingTransitionError, _release_operator_availability,
+)
+from .booking_services import BookingWorkflowError, parse_bool
 from ai.job_matcher import rank_matching_operators_for_booking, haversine_distance
 
 
@@ -26,6 +31,8 @@ class OperatorProfileView(APIView):
 
     def get(self, request):
         user = request.user
+        if user.role != 'Operator':
+            return Response({"error": "Only Operator accounts can access an operator profile."}, status=status.HTTP_403_FORBIDDEN)
         profile, created = OperatorProfile.objects.get_or_create(
             user=user,
             defaults={
@@ -41,21 +48,36 @@ class OperatorProfileView(APIView):
 
     def put(self, request):
         user = request.user
+        if not hasattr(request.data, 'keys'):
+            return Response({"error": "Operator profile body must be a JSON object."}, status=status.HTTP_400_BAD_REQUEST)
+        if user.role != 'Operator':
+            return Response({"error": "Only Operator accounts can update an operator profile."}, status=status.HTTP_403_FORBIDDEN)
         profile, _ = OperatorProfile.objects.get_or_create(user=user)
         
-        # Updatable fields
-        updatable = [
+        # Only allow self-service profile fields. Presence/availability and GPS are
+        # controlled by the validated availability endpoint; verification is Admin-only.
+        updatable = {
             'full_name', 'phone', 'experience_years', 'skills', 'supported_machinery',
-            'service_area', 'service_radius_km', 'current_latitude', 'current_longitude',
-            'working_hours', 'is_available', 'current_work_status', 'license_number',
+            'service_area', 'service_radius_km', 'working_hours', 'license_number',
             'document_url', 'hourly_compensation_rate'
-        ]
-        
-        data = request.data.copy()
-        # Non-admins cannot alter verification status directly
-        if 'verification_status' in data and user.role != 'Admin':
-            data.pop('verification_status')
-            
+        }
+        forbidden = {
+            'verification_status', 'verification_notes', 'total_jobs_completed', 'is_online',
+            'is_available', 'current_work_status', 'current_latitude', 'current_longitude'
+        }
+        if forbidden.intersection(request.data.keys()):
+            return Response({"error": "Verification, availability, and performance fields cannot be changed here."}, status=status.HTTP_400_BAD_REQUEST)
+        data = {key: request.data[key] for key in updatable if key in request.data}
+        if not data:
+            return Response({"error": "No supported profile fields were supplied."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if 'service_radius_km' in data:
+            try:
+                radius = float(data['service_radius_km'])
+            except (TypeError, ValueError):
+                return Response({"error": "service_radius_km must be numeric."}, status=status.HTTP_400_BAD_REQUEST)
+            if not 0.1 <= radius <= 500:
+                return Response({"error": "service_radius_km must be between 0.1 and 500 km."}, status=status.HTTP_400_BAD_REQUEST)
         serializer = OperatorProfileSerializer(profile, data=data, partial=True)
         if serializer.is_valid():
             serializer.save()
@@ -66,50 +88,37 @@ class OperatorProfileView(APIView):
 @api_view(['PATCH', 'POST'])
 @permission_classes([permissions.IsAuthenticated])
 def update_operator_availability_view(request):
-    """
-    Online/Offline toggle and live GPS coordinate beacon.
-    When switching to Online: records live latitude/longitude, activates discovery.
-    When switching to Offline: stops advertising availability for new jobs while preserving existing active tasks.
-    """
-    user = request.user
-    profile, _ = OperatorProfile.objects.get_or_create(user=user)
-    
-    if 'is_online' in request.data:
-        profile.is_online = bool(request.data['is_online'])
-        if profile.is_online:
-            profile.is_available = True
-            if profile.current_work_status == 'Offline':
+    """Update the authenticated Operator's discoverability and validated GPS position."""
+    if not hasattr(request.data, 'keys'):
+        return Response({"error": "Availability body must be a JSON object."}, status=status.HTTP_400_BAD_REQUEST)
+    if request.user.role != 'Operator':
+        return Response({"error": "Only Operator accounts can change operator availability."}, status=status.HTTP_403_FORBIDDEN)
+    profile, _ = OperatorProfile.objects.get_or_create(user=request.user)
+    try:
+        if 'is_online' in request.data:
+            profile.is_online = parse_bool(request.data['is_online'], 'is_online')
+            if not profile.is_online:
+                profile.current_work_status = 'On Job' if profile.job_assignments.filter(status__in=OP_ACTIVE_ASSIGNMENT_STATES).exists() else 'Offline'
+            elif profile.current_work_status == 'Offline':
                 profile.current_work_status = 'Available'
-        else:
+        if 'is_available' in request.data:
+            profile.is_available = parse_bool(request.data['is_available'], 'is_available')
+        if not profile.is_online:
             profile.is_available = False
-            # Preserve 'On Job' status if on an active mission
-            has_active = profile.job_assignments.filter(status__in=[
-                'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP',
-                'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS'
-            ]).exists()
-            profile.current_work_status = 'On Job' if has_active else 'Offline'
-
-    if 'is_available' in request.data:
-        profile.is_available = bool(request.data['is_available'])
-        if not profile.is_available:
-            profile.current_work_status = 'Offline'
-        elif profile.current_work_status == 'Offline':
-            profile.current_work_status = 'Available'
-        
-    if 'current_work_status' in request.data:
-        profile.current_work_status = request.data['current_work_status']
-        
-    if 'current_latitude' in request.data and 'current_longitude' in request.data:
-        try:
-            lat = float(request.data['current_latitude'])
-            lng = float(request.data['current_longitude'])
-            # Basic validation
-            if -90 <= lat <= 90 and -180 <= lng <= 180:
-                profile.current_latitude = lat
-                profile.current_longitude = lng
-        except (ValueError, TypeError):
-            pass
-            
+        coordinates_supplied = 'current_latitude' in request.data or 'current_longitude' in request.data
+        if coordinates_supplied:
+            if 'current_latitude' not in request.data or 'current_longitude' not in request.data:
+                return Response({"error": "Both current_latitude and current_longitude are required."}, status=status.HTTP_400_BAD_REQUEST)
+            latitude, longitude = float(request.data['current_latitude']), float(request.data['current_longitude'])
+            if not (math.isfinite(latitude) and math.isfinite(longitude) and -90 <= latitude <= 90 and -180 <= longitude <= 180):
+                return Response({"error": "Operator coordinates are out of range."}, status=status.HTTP_400_BAD_REQUEST)
+            profile.current_latitude = latitude
+            profile.current_longitude = longitude
+        if 'is_online' in request.data and profile.is_online and not coordinates_supplied:
+            return Response({"error": "A fresh latitude and longitude are required when going online."}, status=status.HTTP_400_BAD_REQUEST)
+    except (ValueError, TypeError, BookingWorkflowError) as exc:
+        detail = exc.detail if isinstance(exc, BookingWorkflowError) else str(exc)
+        return Response({"error": str(detail)}, status=status.HTTP_400_BAD_REQUEST)
     profile.save()
     return Response(OperatorProfileSerializer(profile).data)
 
@@ -117,50 +126,43 @@ def update_operator_availability_view(request):
 @api_view(['GET'])
 @permission_classes([permissions.IsAuthenticated])
 def list_nearby_online_operators_view(request):
-    """
-    Returns authorized discovery of Online/Available verified operators in the vicinity.
-    Accessible to authorized Farmers/Owners and Operators viewing dispatch radar.
-    """
-    lat = request.query_params.get('latitude') or 11.0168
-    lng = request.query_params.get('longitude') or 76.9558
+    """Return approximate, privacy-minimized operator discovery data to booking roles."""
+    if request.user.role not in {'Farmer', 'Owner', 'Admin'}:
+        return Response({"error": "Only Farmers, Owners, or Admins can search operators."}, status=status.HTTP_403_FORBIDDEN)
+    if 'latitude' not in request.query_params or 'longitude' not in request.query_params:
+        return Response({"error": "latitude and longitude are required; no default location is assumed."}, status=status.HTTP_400_BAD_REQUEST)
     try:
-        lat, lng = float(lat), float(lng)
-    except (ValueError, TypeError):
-        lat, lng = 11.0168, 76.9558
-
+        lat = float(request.query_params['latitude'])
+        lng = float(request.query_params['longitude'])
+        radius = float(request.query_params.get('radius', 50))
+    except (TypeError, ValueError):
+        return Response({"error": "latitude, longitude, and radius must be valid numbers."}, status=status.HTTP_400_BAD_REQUEST)
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180 and 0 <= radius <= 500):
+        return Response({"error": "Coordinates or radius are out of range."}, status=status.HTTP_400_BAD_REQUEST)
     machinery_type = request.query_params.get('category')
-
-    # Query online, verified operators
     operators = OperatorProfile.objects.select_related('user').filter(
-        verification_status='Verified',
-        is_online=True,
-        user__is_active=True
+        verification_status='Verified', is_online=True, is_available=True,
+        current_latitude__isnull=False, current_longitude__isnull=False,
+        user__is_active=True, user__role='Operator',
     )
-
     results = []
-    for op in operators:
-        dist_km = haversine_distance(lat, lng, op.current_latitude, op.current_longitude)
-        if dist_km <= op.service_radius_km * 2:
+    for profile in operators:
+        if machinery_type and machinery_type not in (profile.supported_machinery or []):
+            continue
+        distance = haversine_distance(lat, lng, profile.current_latitude, profile.current_longitude)
+        if distance <= min(radius, profile.service_radius_km):
             results.append({
-                'id': op.id,
-                'user_id': op.user.id,
-                'name': op.full_name or op.user.username,
-                'phone': op.phone or op.user.phone_number,
-                'rating': op.user.reliability_score,
-                'latitude': float(op.current_latitude),
-                'longitude': float(op.current_longitude),
-                'is_online': op.is_online,
-                'is_available': op.is_available,
-                'work_status': op.current_work_status,
-                'distance_km': round(dist_km, 1),
-                'service_radius_km': op.service_radius_km,
-                'supported_machinery': op.supported_machinery,
-                'experience_years': op.experience_years,
-                'hourly_rate': float(op.hourly_compensation_rate),
-                'last_seen_at': op.last_seen_at
+                'id': profile.id,
+                'name': profile.full_name or profile.user.username,
+                'rating': profile.user.reliability_score,
+                'is_online': profile.is_online,
+                'is_available': profile.is_available,
+                'work_status': profile.current_work_status,
+                'distance_km': round(distance, 1),
+                'supported_machinery': profile.supported_machinery,
+                'experience_years': profile.experience_years,
             })
-
-    results.sort(key=lambda x: x['distance_km'])
+    results.sort(key=lambda item: item['distance_km'])
     return Response(results)
 
 
@@ -205,152 +207,230 @@ def admin_operator_verifications_view(request, pk=None):
 
 # --- AUTOMATIC JOB DISPATCH & MATCHING ---
 
-def dispatch_booking_to_matching_operators(booking):
-    """
-    Called when a booking requires an operator. Finds suitable verified operators 
-    and dispatches a job assignment offer.
-    """
-    ranked = rank_matching_operators_for_booking(booking, max_results=3)
-    if not ranked:
+OP_ACTIVE_ASSIGNMENT_STATES = [
+    'REQUESTED', 'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP',
+    'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS'
+]
+
+
+def _operator_schedule_conflict(profile, booking, *, exclude_assignment_id=None):
+    conflicts = OperatorJobAssignment.objects.filter(
+        operator=profile,
+        status__in=OP_ACTIVE_ASSIGNMENT_STATES,
+        booking__start_date__lt=booking.end_date,
+        booking__end_date__gt=booking.start_date,
+    )
+    if exclude_assignment_id:
+        conflicts = conflicts.exclude(pk=exclude_assignment_id)
+    return conflicts.exists()
+
+
+def _operator_is_eligible(profile, booking):
+    if not (
+        profile.verification_status == 'Verified'
+        and profile.is_online
+        and profile.is_available
+        and profile.user.is_active
+        and profile.user.role == 'Operator'
+        and booking.equipment.category in (profile.supported_machinery or [])
+    ):
+        return False
+    distance_km = haversine_distance(
+        profile.current_latitude, profile.current_longitude,
+        booking.equipment.location_latitude, booking.equipment.location_longitude,
+    )
+    farm_distance_km = haversine_distance(
+        booking.equipment.location_latitude,
+        booking.equipment.location_longitude,
+        booking.farm_latitude if booking.farm_latitude is not None else booking.equipment.location_latitude,
+        booking.farm_longitude if booking.farm_longitude is not None else booking.equipment.location_longitude,
+    )
+    return distance_km <= profile.service_radius_km and farm_distance_km <= profile.service_radius_km
+
+
+def dispatch_booking_to_matching_operators(booking, *, selected_operator_id=None):
+    """Atomically reserve a date-specific operator offer using the Farmer's choice or ranking."""
+    with transaction.atomic():
+        locked_booking = Booking.objects.select_for_update().select_related(
+            'equipment', 'equipment__owner', 'farmer', 'selected_operator_profile', 'quote_snapshot',
+        ).get(pk=booking.pk)
+        if locked_booking.status not in {'Approved', 'Awaiting Dispatch'} or not locked_booking.requires_operator:
+            return None
+        existing = OperatorJobAssignment.objects.select_for_update().filter(
+            booking=locked_booking, status__in=OP_ACTIVE_ASSIGNMENT_STATES,
+        ).first()
+        if existing:
+            return existing
+
+        selected_id = selected_operator_id or locked_booking.selected_operator_profile_id
+        already_tried = set(locked_booking.operator_assignments.values_list('operator_id', flat=True))
+        ranked = rank_matching_operators_for_booking(
+            locked_booking,
+            max_results=20,
+            exclude_operator_ids=already_tried if not selected_id else (),
+        )
+        if selected_id:
+            ranked = [candidate for candidate in ranked if candidate['operator'].id == selected_id]
+        if not ranked:
+            return None
+
+        for candidate in ranked:
+            profile = OperatorProfile.objects.select_for_update().select_related('user').get(pk=candidate['operator'].pk)
+            if not _operator_is_eligible(profile, locked_booking):
+                continue
+            if _operator_schedule_conflict(profile, locked_booking):
+                continue
+
+            distance_km = candidate['distance_km']
+            travel_minutes = candidate['estimated_travel_minutes']
+            duration_hours = max(1.0, (locked_booking.end_date - locked_booking.start_date).total_seconds() / 3600.0)
+            quote_breakdown = getattr(getattr(locked_booking, 'quote_snapshot', None), 'pricing_breakdown', {}) or {}
+            quoted_operator_charge = quote_breakdown.get('operator_charges')
+            compensation = (
+                round(float(Decimal(str(quoted_operator_charge))), 2)
+                if quoted_operator_charge is not None
+                else round(float(profile.hourly_compensation_rate or 250.0) * min(duration_hours, 8.0), 2)
+            )
+            pickup_lat = locked_booking.equipment.location_latitude
+            pickup_lng = locked_booking.equipment.location_longitude
+            destination_lat = locked_booking.farm_latitude if locked_booking.farm_latitude is not None else pickup_lat
+            destination_lng = locked_booking.farm_longitude if locked_booking.farm_longitude is not None else pickup_lng
+            destination_address = locked_booking.farm_address or 'Farmer destination (address not provided)'
+            expires_at = timezone.now() + timezone.timedelta(minutes=15)
+            assignment = OperatorJobAssignment.objects.create(
+                booking=locked_booking,
+                operator=profile,
+                status='REQUESTED',
+                compensation_amount=compensation,
+                pickup_latitude=pickup_lat,
+                pickup_longitude=pickup_lng,
+                pickup_address=locked_booking.equipment.address,
+                destination_latitude=destination_lat,
+                destination_longitude=destination_lng,
+                destination_address=destination_address,
+                current_operator_lat=profile.current_latitude,
+                current_operator_lng=profile.current_longitude,
+                estimated_travel_distance_km=distance_km,
+                estimated_arrival_minutes=travel_minutes,
+                expires_at=expires_at,
+                status_notes=f"AI match score {candidate['score']}/100; offer expires at {expires_at.isoformat()}.",
+            )
+            JobStatusHistory.objects.create(
+                assignment=assignment,
+                from_status='',
+                to_status='REQUESTED',
+                operator_lat=profile.current_latitude,
+                operator_lng=profile.current_longitude,
+                note='Date-specific operator offer created.',
+            )
+            Notification.objects.create(
+                user=profile.user,
+                content=f"New field job request #{assignment.id} for {locked_booking.equipment.title}. Accept or decline before the offer expires.",
+            )
+            if locked_booking.status == 'Approved':
+                from .workflow_service import notify_parties
+                old_status = locked_booking.status
+                locked_booking.status = 'Awaiting Dispatch'
+                locked_booking.notes = ((locked_booking.notes or '') + f" [Status Transition] {old_status} -> Awaiting Dispatch at {timezone.now().isoformat()} by dispatch service")[-12000:]
+                locked_booking.save(update_fields=['status', 'notes'])
+                notify_parties(locked_booking, 'Awaiting Dispatch', locked_booking.equipment.owner)
+            return assignment
         return None
 
-    top_candidate = ranked[0]
-    operator_profile = top_candidate['operator']
-    distance_km = top_candidate['distance_km']
-    travel_mins = top_candidate['estimated_travel_minutes']
 
-    # Standard compensation: hourly rate * duration + travel allowance
-    duration_hours = max(1.0, (booking.end_date - booking.start_date).total_seconds() / 3600.0)
-    rate = float(operator_profile.hourly_compensation_rate or 250.0)
-    comp_amount = round((rate * min(duration_hours, 8.0)) + (distance_km * 15.0), 2)
-
-    pickup_lat = booking.equipment.location_latitude
-    pickup_lng = booking.equipment.location_longitude
-    pickup_addr = booking.equipment.address
-
-    # Destination is farm location (simulated or derived from booking location)
-    dest_lat = float(pickup_lat) - 0.03
-    dest_lng = float(pickup_lng) + 0.02
-    dest_addr = f"Farmer {booking.farmer.username}'s Field, {pickup_addr}"
-
-    expires_at = timezone.now() + timezone.timedelta(minutes=15)
-    assignment = OperatorJobAssignment.objects.create(
-        booking=booking,
-        operator=operator_profile,
-        status='REQUESTED',
-        compensation_amount=comp_amount,
-        pickup_latitude=pickup_lat,
-        pickup_longitude=pickup_lng,
-        pickup_address=pickup_addr,
-        destination_latitude=dest_lat,
-        destination_longitude=dest_lng,
-        destination_address=dest_addr,
-        current_operator_lat=operator_profile.current_latitude,
-        current_operator_lng=operator_profile.current_longitude,
-        estimated_travel_distance_km=distance_km,
-        estimated_arrival_minutes=travel_mins,
-        expires_at=expires_at,
-        status_notes=f"AI Matched with score {top_candidate['score']}/100"
-    )
-
-    JobStatusHistory.objects.create(
-        assignment=assignment,
-        from_status='',
-        to_status='REQUESTED',
-        operator_lat=operator_profile.current_latitude,
-        operator_lng=operator_profile.current_longitude,
-        note="Job requested to matching operator."
-    )
-
-    # Send Notification to Operator
-    Notification.objects.create(
-        user=operator_profile.user,
-        content=f"New field job #{assignment.id} for {booking.equipment.category} ({booking.equipment.title}). Est. Payout: ₹{comp_amount}."
-    )
-
-    return assignment
+def _expire_assignment_and_redispatch(assignment_id):
+    booking_id = None
+    with transaction.atomic():
+        try:
+            assignment = OperatorJobAssignment.objects.select_for_update().select_related('booking').get(pk=assignment_id)
+        except OperatorJobAssignment.DoesNotExist:
+            return False
+        if assignment.status != 'REQUESTED' or not assignment.expires_at or assignment.expires_at > timezone.now():
+            return False
+        assignment.status = 'CANCELLED'
+        assignment.cancelled_at = timezone.now()
+        assignment.status_notes = 'Operator offer expired before acceptance.'
+        assignment.save(update_fields=['status', 'cancelled_at', 'status_notes'])
+        JobStatusHistory.objects.create(
+            assignment=assignment, from_status='REQUESTED', to_status='CANCELLED', note=assignment.status_notes
+        )
+        booking_id = assignment.booking_id
+        booking = Booking.objects.select_for_update().get(pk=booking_id)
+        should_retry = booking.status == 'Awaiting Dispatch' and not booking.selected_operator_profile_id
+    if booking_id and should_retry:
+        dispatch_booking_to_matching_operators(Booking.objects.get(pk=booking_id))
+    return True
 
 
 @api_view(['GET', 'POST'])
 @permission_classes([permissions.IsAuthenticated])
 def find_matching_operators_view(request, booking_id):
-    """
-    Returns AI-ranked matching operators for a given booking.
-    Allows manual or automated job request dispatch.
-    """
+    """Expose safe candidate summaries to booking participants; only Owners/Admin dispatch."""
     try:
-        booking = Booking.objects.get(pk=booking_id)
+        booking = Booking.objects.select_related('equipment', 'equipment__owner', 'farmer').get(pk=booking_id)
+    except Booking.DoesNotExist:
+        return Response({"error": "Booking not found."}, status=status.HTTP_404_NOT_FOUND)
+    is_participant = request.user.role == 'Admin' or request.user in (booking.farmer, booking.equipment.owner) or booking.operator_assigned_id == request.user.id
+    if not is_participant:
+        return Response({"error": "Only booking participants can view matching operators."}, status=status.HTTP_403_FORBIDDEN)
+
+    if request.method == 'GET':
+        ranked = rank_matching_operators_for_booking(booking, max_results=10)
+        results = [{
+            'operator_id': candidate['operator'].id,
+            'full_name': candidate['operator'].full_name or candidate['operator'].user.username,
+            'rating': candidate['operator'].user.reliability_score,
+            'distance_km': candidate['distance_km'],
+            'estimated_travel_minutes': candidate['estimated_travel_minutes'],
+            'match_score': candidate['score'],
+            'supported_machinery': candidate['operator'].supported_machinery,
+            'experience_years': candidate['operator'].experience_years,
+        } for candidate in ranked]
+        return Response({
+            'booking_id': booking.id,
+            'status': booking.status,
+            'matching_operators': results,
+        })
+
+    if not hasattr(request.data, 'get'):
+        return Response({"error": "Dispatch request body must be a JSON object."}, status=status.HTTP_400_BAD_REQUEST)
+    if request.user.role not in {'Owner', 'Admin'} or (request.user.role == 'Owner' and booking.equipment.owner_id != request.user.id):
+        return Response({"error": "Only the equipment Owner or Admin can dispatch an operator."}, status=status.HTTP_403_FORBIDDEN)
+    try:
+        with transaction.atomic():
+            locked_booking = Booking.objects.select_for_update().select_related(
+                'equipment', 'equipment__owner', 'farmer', 'selected_operator_profile'
+            ).get(pk=booking_id)
+            if locked_booking.status not in {'Approved', 'Awaiting Dispatch'}:
+                return Response({"error": "Operators can only be dispatched after owner approval."}, status=status.HTTP_409_CONFLICT)
+            if not locked_booking.requires_operator:
+                return Response({"error": "The Farmer did not request an operator for this booking."}, status=status.HTTP_409_CONFLICT)
+            active = OperatorJobAssignment.objects.select_for_update().filter(
+                booking=locked_booking, status__in=OP_ACTIVE_ASSIGNMENT_STATES
+            ).first()
+            if active:
+                return Response(OperatorJobAssignmentSerializer(active, context={'request': request}).data, status=status.HTTP_200_OK)
+            raw_operator_id = request.data.get('operator_id')
+            if raw_operator_id not in (None, ''):
+                try:
+                    operator_id = int(raw_operator_id)
+                except (TypeError, ValueError):
+                    return Response({"error": "operator_id must be an integer."}, status=status.HTTP_400_BAD_REQUEST)
+                eligible_ids = {
+                    item['operator'].id
+                    for item in rank_matching_operators_for_booking(locked_booking, max_results=50)
+                }
+                if operator_id not in eligible_ids:
+                    return Response({"error": "The selected operator is not qualified and available for this booking schedule."}, status=status.HTTP_409_CONFLICT)
+                locked_booking.selected_operator_profile_id = operator_id
+                locked_booking.save(update_fields=['selected_operator_profile'])
+            assignment = dispatch_booking_to_matching_operators(locked_booking)
+            if not assignment:
+                return Response({"error": "No verified, qualified, available operator matches this booking schedule."}, status=status.HTTP_409_CONFLICT)
+            return Response(OperatorJobAssignmentSerializer(assignment, context={'request': request}).data, status=status.HTTP_201_CREATED)
     except Booking.DoesNotExist:
         return Response({"error": "Booking not found."}, status=status.HTTP_404_NOT_FOUND)
 
-    ranked = rank_matching_operators_for_booking(booking, max_results=10)
-    
-    if request.method == 'GET':
-        results = []
-        for r in ranked:
-            op = r['operator']
-            results.append({
-                'operator_id': op.id,
-                'username': op.user.username,
-                'full_name': op.full_name or op.user.username,
-                'phone': op.phone or op.user.phone_number,
-                'rating': op.user.reliability_score,
-                'distance_km': r['distance_km'],
-                'estimated_travel_minutes': r['estimated_travel_minutes'],
-                'match_score': r['score'],
-                'machinery_match': r['machinery_match'],
-                'supported_machinery': op.supported_machinery,
-                'experience_years': op.experience_years
-            })
-        return Response({
-            'booking_id': booking.id,
-            'machine': booking.equipment.title,
-            'category': booking.equipment.category,
-            'matching_operators': results
-        })
-
-    elif request.method == 'POST':
-        # Trigger assignment dispatch
-        operator_id = request.data.get('operator_id')
-        if operator_id:
-            try:
-                op = OperatorProfile.objects.get(pk=operator_id)
-                # Create assignment for this operator
-                distance_km = haversine_distance(
-                    op.current_latitude, op.current_longitude,
-                    booking.equipment.location_latitude, booking.equipment.location_longitude
-                )
-                travel_mins = max(5, int(distance_km * 3))
-                comp_amount = float(request.data.get('compensation_amount') or 500.0)
-                
-                assignment = OperatorJobAssignment.objects.create(
-                    booking=booking,
-                    operator=op,
-                    status='REQUESTED',
-                    compensation_amount=comp_amount,
-                    pickup_latitude=booking.equipment.location_latitude,
-                    pickup_longitude=booking.equipment.location_longitude,
-                    pickup_address=booking.equipment.address,
-                    destination_latitude=float(booking.equipment.location_latitude) - 0.02,
-                    destination_longitude=float(booking.equipment.location_longitude) + 0.02,
-                    destination_address=f"Farm Area, {booking.equipment.address}",
-                    current_operator_lat=op.current_latitude,
-                    current_operator_lng=op.current_longitude,
-                    estimated_travel_distance_km=round(distance_km, 1),
-                    estimated_arrival_minutes=travel_mins,
-                )
-                booking.requires_operator = True
-                booking.save()
-                return Response(OperatorJobAssignmentSerializer(assignment).data, status=status.HTTP_201_CREATED)
-            except OperatorProfile.DoesNotExist:
-                return Response({"error": "Operator profile not found."}, status=status.HTTP_404_NOT_FOUND)
-        else:
-            assignment = dispatch_booking_to_matching_operators(booking)
-            if assignment:
-                booking.requires_operator = True
-                booking.save()
-                return Response(OperatorJobAssignmentSerializer(assignment).data, status=status.HTTP_201_CREATED)
-            return Response({"message": "No available verified operators matched."}, status=status.HTTP_404_NOT_FOUND)
 
 
 # --- OPERATOR DASHBOARD & JOB ASSIGNMENTS ---
@@ -363,6 +443,8 @@ def operator_dashboard_jobs_view(request):
     new requests, active jobs, upcoming/schedule, completed jobs, and earnings summary.
     """
     user = request.user
+    if user.role != 'Operator':
+        return Response({"error": "Only Operator accounts can access the operator dashboard."}, status=status.HTTP_403_FORBIDDEN)
     try:
         profile = user.operator_profile
     except OperatorProfile.DoesNotExist:
@@ -372,6 +454,12 @@ def operator_dashboard_jobs_view(request):
             phone=user.phone_number or '',
             verification_status='Pending'
         )
+
+    expired_offers = list(OperatorJobAssignment.objects.filter(
+        operator=profile, status='REQUESTED', expires_at__lte=timezone.now()
+    ).values_list('id', flat=True))
+    for expired_id in expired_offers:
+        _expire_assignment_and_redispatch(expired_id)
 
     all_jobs = OperatorJobAssignment.objects.filter(operator=profile).select_related(
         'booking', 'booking__equipment', 'booking__equipment__owner', 'booking__farmer'
@@ -387,50 +475,49 @@ def operator_dashboard_jobs_view(request):
     completed_jobs = all_jobs.filter(status='COMPLETED')
     history_jobs = all_jobs.filter(status__in=['COMPLETED', 'REJECTED', 'CANCELLED'])
 
-    # Earnings metrics
-    completed_earnings = completed_jobs.aggregate(Sum('compensation_amount'))['compensation_amount__sum'] or 0.0
-    pending_earnings = active_in_progress.aggregate(Sum('compensation_amount'))['compensation_amount__sum'] or 0.0
-    total_earnings = float(completed_earnings)
-    
-    # Performance metrics
-    total_assigned_count = all_jobs.count()
-    accepted_count = all_jobs.exclude(status__in=['REQUESTED', 'REJECTED']).count()
+    # Earnings are shown only when a provider-verified capture exists. The app
+    # does not integrate owner/operator payout settlement, so paid-out totals stay zero.
+    verified_booking_ids = PaymentTransaction.objects.filter(
+        status='Captured', razorpay_payment_id__isnull=False
+    ).exclude(razorpay_payment_id='').exclude(error_code='DUPLICATE_CAPTURE').values('booking_id')
+    completed_compensation_pending = completed_jobs.filter(
+        booking_id__in=verified_booking_ids
+    ).aggregate(total=Sum('compensation_amount'))['total'] or 0
+    active_compensation = active_in_progress.filter(
+        booking_id__in=verified_booking_ids
+    ).aggregate(total=Sum('compensation_amount'))['total'] or 0
+
+    # Performance metrics use real assignment timestamps and recorded GPS milestones.
+    accepted_states = [
+        'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED',
+        'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS', 'COMPLETED'
+    ]
+    total_assigned_count = all_jobs.exclude(status='CANCELLED').count()
+    accepted_count = all_jobs.filter(status__in=accepted_states).count()
     acceptance_rate = round((accepted_count / total_assigned_count * 100), 1) if total_assigned_count > 0 else 100.0
     completion_rate = round((completed_jobs.count() / accepted_count * 100), 1) if accepted_count > 0 else 100.0
 
-    total_hours_worked = round(completed_jobs.count() * 6.5, 1) # approx 6.5 hrs per completed field session
-    total_distance_covered = round(sum(j.estimated_travel_distance_km for j in completed_jobs) + 18.5, 1)
+    work_seconds = sum(
+        max(0, (job.completed_at - job.work_started_at).total_seconds())
+        for job in completed_jobs if job.completed_at and job.work_started_at
+    )
+    total_hours_worked = round(work_seconds / 3600.0, 1)
+    total_distance_covered = 0.0
+    for job in completed_jobs:
+        gps_points = list(job.status_history.exclude(operator_lat__isnull=True).exclude(operator_lng__isnull=True)
+                          .order_by('recorded_at').values_list('operator_lat', 'operator_lng'))
+        total_distance_covered += sum(
+            haversine_distance(a[0], a[1], b[0], b[1])
+            for a, b in zip(gps_points, gps_points[1:])
+        )
+    total_distance_covered = round(total_distance_covered, 1)
 
     # Notifications for operator
     user_notifications = Notification.objects.filter(user=user).order_by('-created_at')[:15]
 
-    # Also find available open jobs in radius that have no assigned operator
-    unassigned_bookings = Booking.objects.filter(
-        requires_operator=True,
-        operator_assigned__isnull=True,
-        status__in=['Approved', 'In Progress']
-    ).exclude(operator_assignments__operator=profile)
-
+    # Bookings are offered through persisted, date-specific assignments only; do not
+    # invent unassigned jobs or estimated payout amounts here.
     nearby_available = []
-    for ub in unassigned_bookings[:5]:
-        dist = haversine_distance(
-            profile.current_latitude, profile.current_longitude,
-            ub.equipment.location_latitude, ub.equipment.location_longitude
-        )
-        if dist <= profile.service_radius_km * 2:
-            nearby_available.append({
-                'booking_id': ub.id,
-                'machine_title': ub.equipment.title,
-                'category': ub.equipment.category,
-                'machine_image': ub.equipment.image_url,
-                'farmer_name': ub.farmer.username,
-                'owner_name': ub.equipment.owner.username,
-                'pickup_address': ub.equipment.address,
-                'distance_km': round(dist, 1),
-                'estimated_payout': 500.00 + round(dist * 15, 2),
-                'start_date': ub.start_date,
-                'end_date': ub.end_date
-            })
 
     from .serializers import NotificationSerializer
     return Response({
@@ -440,8 +527,12 @@ def operator_dashboard_jobs_view(request):
             'active_jobs_count': active_in_progress.count(),
             'upcoming_jobs_count': upcoming_jobs.count(),
             'pending_requests_count': new_requests.count(),
-            'total_earnings': total_earnings,
-            'pending_earnings': float(pending_earnings),
+            'total_earnings': 0.0,
+            'settled_earnings': 0.0,
+            'completed_compensation_pending_settlement': float(completed_compensation_pending),
+            'active_compensation_on_captured_bookings': float(active_compensation),
+            'pending_earnings': float(completed_compensation_pending),
+            'payout_integration_available': False,
             'acceptance_rate': acceptance_rate,
             'completion_rate': completion_rate,
             'total_hours_worked': total_hours_worked,
@@ -451,11 +542,11 @@ def operator_dashboard_jobs_view(request):
             'is_available': profile.is_available,
             'current_work_status': profile.current_work_status
         },
-        'new_requests': OperatorJobAssignmentSerializer(new_requests, many=True).data,
-        'active_jobs': OperatorJobAssignmentSerializer(active_in_progress, many=True).data,
-        'upcoming_jobs': OperatorJobAssignmentSerializer(upcoming_jobs, many=True).data,
-        'completed_jobs': OperatorJobAssignmentSerializer(completed_jobs[:15], many=True).data,
-        'history_jobs': OperatorJobAssignmentSerializer(history_jobs[:25], many=True).data,
+        'new_requests': OperatorJobAssignmentSerializer(new_requests, many=True, context={'request': request}).data,
+        'active_jobs': OperatorJobAssignmentSerializer(active_in_progress, many=True, context={'request': request}).data,
+        'upcoming_jobs': OperatorJobAssignmentSerializer(upcoming_jobs, many=True, context={'request': request}).data,
+        'completed_jobs': OperatorJobAssignmentSerializer(completed_jobs[:15], many=True, context={'request': request}).data,
+        'history_jobs': OperatorJobAssignmentSerializer(history_jobs[:25], many=True, context={'request': request}).data,
         'nearby_available_jobs': nearby_available,
         'notifications': NotificationSerializer(user_notifications, many=True).data
     })
@@ -466,162 +557,125 @@ def operator_dashboard_jobs_view(request):
 @api_view(['POST'])
 @permission_classes([permissions.IsAuthenticated])
 def operator_accept_job_view(request, pk):
-    """
-    Operator accepts an offered job assignment.
-    Validates availability, updates status, links booking, and notifies Farmer and Owner.
-    """
-    user = request.user
+    if request.user.role not in {'Operator', 'Admin'}:
+        return Response({"error": "Only the assigned Operator or Admin can accept this job."}, status=status.HTTP_403_FORBIDDEN)
+    expired = False
     try:
-        assignment = OperatorJobAssignment.objects.select_related(
-            'booking', 'booking__equipment', 'booking__equipment__owner', 'booking__farmer', 'operator'
-        ).get(pk=pk)
+        with transaction.atomic():
+            assignment = OperatorJobAssignment.objects.select_for_update().select_related(
+                'booking', 'booking__equipment', 'booking__equipment__owner', 'booking__farmer', 'operator', 'operator__user'
+            ).get(pk=pk)
+            booking = Booking.objects.select_for_update().select_related('equipment', 'equipment__owner', 'farmer').get(pk=assignment.booking_id)
+            profile = OperatorProfile.objects.select_for_update().select_related('user').get(pk=assignment.operator_id)
+            if request.user.role != 'Admin' and profile.user_id != request.user.id:
+                return Response({"error": "Unauthorized to accept this assignment."}, status=status.HTTP_403_FORBIDDEN)
+            if assignment.status != 'REQUESTED':
+                return Response({"error": f"Cannot accept job in '{assignment.status}' state."}, status=status.HTTP_409_CONFLICT)
+            if assignment.expires_at and assignment.expires_at <= timezone.now():
+                expired = True
+            else:
+                if booking.status not in {'Approved', 'Awaiting Dispatch'}:
+                    return Response({"error": "Booking is no longer available for operator acceptance."}, status=status.HTTP_409_CONFLICT)
+                if not _operator_is_eligible(profile, booking):
+                    return Response({"error": "Operator is no longer verified, online, available, or qualified for this booking."}, status=status.HTTP_409_CONFLICT)
+                if _operator_schedule_conflict(profile, booking, exclude_assignment_id=assignment.id):
+                    return Response({"error": "Operator has an overlapping reserved job."}, status=status.HTTP_409_CONFLICT)
+                if booking.operator_assigned_id and booking.operator_assigned_id != profile.user_id:
+                    return Response({"error": "This booking has already been assigned to another operator."}, status=status.HTTP_409_CONFLICT)
+
+                previous_status = assignment.status
+                assignment.status = 'ACCEPTED'
+                assignment.accepted_at = timezone.now()
+                assignment.eta_timestamp = timezone.now() + timezone.timedelta(minutes=assignment.estimated_arrival_minutes)
+                assignment.save(update_fields=['status', 'accepted_at', 'eta_timestamp'])
+                booking.operator_assigned = profile.user
+                booking.requires_operator = True
+                booking.save(update_fields=['operator_assigned', 'requires_operator'])
+                OperatorJobAssignment.objects.filter(
+                    booking=booking, status='REQUESTED'
+                ).exclude(pk=assignment.pk).update(
+                    status='CANCELLED', cancelled_at=timezone.now(),
+                    status_notes='Another operator accepted this booking.'
+                )
+                profile.current_work_status = 'On Job'
+                profile.save(update_fields=['current_work_status', 'updated_at'])
+                JobStatusHistory.objects.create(
+                    assignment=assignment,
+                    from_status=previous_status,
+                    to_status='ACCEPTED',
+                    operator_lat=assignment.current_operator_lat,
+                    operator_lng=assignment.current_operator_lng,
+                    note='Operator accepted the date-reserved job offer.',
+                )
+                sync_booking_status_from_assignment(assignment, 'ACCEPTED', profile.user)
+                Notification.objects.create(user=booking.equipment.owner, content=f"Operator {profile.full_name or profile.user.username} accepted Booking #{booking.id}.")
+                Notification.objects.create(user=booking.farmer, content=f"Operator {profile.full_name or profile.user.username} accepted Booking #{booking.id}.")
     except OperatorJobAssignment.DoesNotExist:
         return Response({"error": "Job assignment not found."}, status=status.HTTP_404_NOT_FOUND)
-
-    # Permission check: must be assigned operator or admin
-    if assignment.operator.user != user and user.role != 'Admin':
-        return Response({"error": "Unauthorized to accept this assignment."}, status=status.HTTP_403_FORBIDDEN)
-
-    if assignment.status != 'REQUESTED':
-        return Response({"error": f"Cannot accept job in '{assignment.status}' state."}, status=status.HTTP_400_BAD_REQUEST)
-
-    # Check if booking is already taken by another operator
-    if assignment.booking.operator_assigned and assignment.booking.operator_assigned != user:
-        return Response({"error": "This booking has already been accepted by another operator."}, status=status.HTTP_409_CONFLICT)
-
-    with transaction.atomic():
-        assignment.status = 'ACCEPTED'
-        assignment.accepted_at = timezone.now()
-        assignment.eta_timestamp = timezone.now() + timezone.timedelta(minutes=assignment.estimated_arrival_minutes)
-        assignment.save()
-
-        # Update Booking
-        booking = assignment.booking
-        booking.operator_assigned = user
-        booking.requires_operator = True
-        booking.save()
-
-        # Atomically invalidate / cancel competing requests for the same booking
-        competing = OperatorJobAssignment.objects.filter(
-            booking=booking,
-            status='REQUESTED'
-        ).exclude(pk=assignment.pk)
-        for comp in competing:
-            comp.status = 'CANCELLED'
-            comp.cancelled_at = timezone.now()
-            comp.status_notes = f"Assignment awarded to operator {assignment.operator.full_name or user.username}."
-            comp.save()
-
-        # Update Operator Work Status
-        assignment.operator.current_work_status = 'On Job'
-        assignment.operator.save()
-
-        # Record History
-        JobStatusHistory.objects.create(
-            assignment=assignment,
-            from_status='REQUESTED',
-            to_status='ACCEPTED',
-            operator_lat=assignment.current_operator_lat,
-            operator_lng=assignment.current_operator_lng,
-            note="Operator accepted the job."
-        )
-
-        # Notify Owner
-        Notification.objects.create(
-            user=booking.equipment.owner,
-            content=f"Operator {assignment.operator.full_name or user.username} accepted Booking #{booking.id}. Expected at pickup in ~{assignment.estimated_arrival_minutes} mins."
-        )
-
-        # Notify Farmer
-        Notification.objects.create(
-            user=booking.farmer,
-            content=f"Operator {assignment.operator.full_name or user.username} assigned to your booking #{booking.id}. Current ETA: ~{assignment.estimated_arrival_minutes} mins."
-        )
-
-    return Response(OperatorJobAssignmentSerializer(assignment).data)
+    except Booking.DoesNotExist:
+        return Response({"error": "Booking not found."}, status=status.HTTP_404_NOT_FOUND)
+    if expired:
+        _expire_assignment_and_redispatch(pk)
+        return Response({"error": "This operator offer has expired."}, status=status.HTTP_410_GONE)
+    assignment.refresh_from_db()
+    return Response(OperatorJobAssignmentSerializer(assignment, context={'request': request}).data, status=status.HTTP_200_OK)
 
 
 @api_view(['POST'])
 @permission_classes([permissions.IsAuthenticated])
 def operator_reject_job_view(request, pk):
-    """
-    Operator declines a job assignment. Initiates automated reassignment to next best operator.
-    """
-    user = request.user
+    if not hasattr(request.data, 'get'):
+        return Response({"error": "Job rejection body must be a JSON object."}, status=status.HTTP_400_BAD_REQUEST)
+    if request.user.role not in {'Operator', 'Admin'}:
+        return Response({"error": "Only the assigned Operator or Admin can decline this job."}, status=status.HTTP_403_FORBIDDEN)
+    reason = str(request.data.get('reason') or 'Operator unavailable at requested time').strip()[:500]
+    retry_booking_id = None
     try:
-        assignment = OperatorJobAssignment.objects.select_related('booking', 'operator').get(pk=pk)
+        with transaction.atomic():
+            assignment = OperatorJobAssignment.objects.select_for_update().select_related(
+                'booking', 'booking__equipment', 'booking__equipment__owner', 'booking__farmer', 'operator', 'operator__user'
+            ).get(pk=pk)
+            if request.user.role != 'Admin' and assignment.operator.user_id != request.user.id:
+                return Response({"error": "Unauthorized to decline this assignment."}, status=status.HTTP_403_FORBIDDEN)
+            if assignment.status != 'REQUESTED':
+                return Response({"error": f"Only a REQUESTED job can be declined; current state is '{assignment.status}'."}, status=status.HTTP_409_CONFLICT)
+            assignment.status = 'REJECTED'
+            assignment.rejected_at = timezone.now()
+            assignment.rejection_reason = reason
+            assignment.save(update_fields=['status', 'rejected_at', 'rejection_reason'])
+            JobStatusHistory.objects.create(
+                assignment=assignment, from_status='REQUESTED', to_status='REJECTED',
+                note=f"Declined by operator: {reason}",
+            )
+            booking = Booking.objects.select_for_update().get(pk=assignment.booking_id)
+            if booking.status == 'Awaiting Dispatch' and not booking.selected_operator_profile_id:
+                retry_booking_id = booking.pk
+            for recipient in (booking.farmer, booking.equipment.owner):
+                Notification.objects.create(user=recipient, content=f"Operator declined Booking #{booking.id}. {reason}")
     except OperatorJobAssignment.DoesNotExist:
         return Response({"error": "Job assignment not found."}, status=status.HTTP_404_NOT_FOUND)
 
-    if assignment.operator.user != user and user.role != 'Admin':
-        return Response({"error": "Unauthorized."}, status=status.HTTP_403_FORBIDDEN)
-
-    reason = request.data.get('reason', 'Operator unavailable at requested time')
-    
-    with transaction.atomic():
-        old_status = assignment.status
-        assignment.status = 'REJECTED'
-        assignment.rejected_at = timezone.now()
-        assignment.rejection_reason = reason
-        assignment.save()
-
-        JobStatusHistory.objects.create(
-            assignment=assignment,
-            from_status=old_status,
-            to_status='REJECTED',
-            note=f"Declined by operator: {reason}"
-        )
-
-        # Reassign to next best candidate if booking has not expired or completed
-        booking = assignment.booking
-        if booking.status not in ['Completed', 'Rejected']:
-            # Search candidate excluding this operator
-            ranked = rank_matching_operators_for_booking(booking, max_results=5)
-            next_candidates = [r for r in ranked if r['operator'].id != assignment.operator.id]
-            if next_candidates:
-                next_candidate = next_candidates[0]
-                next_op = next_candidate['operator']
-                
-                new_assignment = OperatorJobAssignment.objects.create(
-                    booking=booking,
-                    operator=next_op,
-                    status='REQUESTED',
-                    compensation_amount=assignment.compensation_amount,
-                    pickup_latitude=assignment.pickup_latitude,
-                    pickup_longitude=assignment.pickup_longitude,
-                    pickup_address=assignment.pickup_address,
-                    destination_latitude=assignment.destination_latitude,
-                    destination_longitude=assignment.destination_longitude,
-                    destination_address=assignment.destination_address,
-                    current_operator_lat=next_op.current_latitude,
-                    current_operator_lng=next_op.current_longitude,
-                    estimated_travel_distance_km=next_candidate['distance_km'],
-                    estimated_arrival_minutes=next_candidate['estimated_travel_minutes'],
-                    status_notes="Auto-reassigned after rejection by previous operator."
-                )
-                Notification.objects.create(
-                    user=next_op.user,
-                    content=f"New field job #{new_assignment.id} available for {booking.equipment.category}."
-                )
-
+    new_assignment = dispatch_booking_to_matching_operators(Booking.objects.get(pk=retry_booking_id)) if retry_booking_id else None
     return Response({
-        "message": "Job rejected successfully. Reassignment initiated if eligible.",
-        "assignment_id": assignment.id,
-        "status": "REJECTED"
-    })
+        "message": "Job declined.",
+        "assignment_id": int(pk),
+        "status": "REJECTED",
+        "reassignment_created": bool(new_assignment),
+        "reassignment_status": new_assignment.status if new_assignment else None,
+    }, status=status.HTTP_200_OK)
 
 
 # --- JOB LIFECYCLE & STATUS TRANSITIONS ---
 
 VALID_TRANSITIONS = {
-    'REQUESTED': ['ACCEPTED', 'REJECTED', 'CANCELLED'],
+    'REQUESTED': ['CANCELLED'],
     'ACCEPTED': ['TRAVELLING_TO_PICKUP', 'CANCELLED'],
     'TRAVELLING_TO_PICKUP': ['ARRIVED_AT_PICKUP', 'CANCELLED'],
     'ARRIVED_AT_PICKUP': ['MACHINE_COLLECTED', 'CANCELLED'],
     'MACHINE_COLLECTED': ['TRAVELLING_TO_FARM', 'CANCELLED'],
     'TRAVELLING_TO_FARM': ['ARRIVED_AT_FARM', 'CANCELLED'],
     'ARRIVED_AT_FARM': ['IN_PROGRESS', 'CANCELLED'],
-    'IN_PROGRESS': ['COMPLETED', 'CANCELLED'],
+    'IN_PROGRESS': ['COMPLETED'],
     'COMPLETED': [],
     'REJECTED': [],
     'CANCELLED': []
@@ -630,159 +684,107 @@ VALID_TRANSITIONS = {
 @api_view(['PATCH', 'POST'])
 @permission_classes([permissions.IsAuthenticated])
 def update_job_status_transition_view(request, pk):
-    """
-    Validates and performs job lifecycle status updates:
-    REQUESTED -> ACCEPTED -> TRAVELLING_TO_PICKUP -> ARRIVED_AT_PICKUP -> 
-    MACHINE_COLLECTED -> TRAVELLING_TO_FARM -> ARRIVED_AT_FARM -> IN_PROGRESS -> COMPLETED
-    """
-    user = request.user
-    try:
-        assignment = OperatorJobAssignment.objects.select_related(
-            'booking', 'booking__equipment', 'booking__equipment__owner', 'booking__farmer', 'operator'
-        ).get(pk=pk)
-    except OperatorJobAssignment.DoesNotExist:
-        return Response({"error": "Job assignment not found."}, status=status.HTTP_404_NOT_FOUND)
-
-    # Authorization
-    is_operator = (assignment.operator.user == user)
-    is_admin = (user.role == 'Admin')
-    if not (is_operator or is_admin):
-        return Response({"error": "Unauthorized to update this assignment."}, status=status.HTTP_403_FORBIDDEN)
-
+    """Advance one operator milestone and synchronize the canonical booking status."""
+    if not hasattr(request.data, 'get'):
+        return Response({"error": "Job status body must be a JSON object."}, status=status.HTTP_400_BAD_REQUEST)
+    if request.user.role not in {'Operator', 'Admin'}:
+        return Response({"error": "Only the assigned Operator or Admin can update job progress."}, status=status.HTTP_403_FORBIDDEN)
     target_status = request.data.get('status')
     if not target_status:
         return Response({"error": "Field 'status' is required."}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        with transaction.atomic():
+            assignment = OperatorJobAssignment.objects.select_for_update().select_related(
+                'booking', 'booking__equipment', 'booking__equipment__owner', 'booking__farmer', 'operator', 'operator__user'
+            ).get(pk=pk)
+            if request.user.role != 'Admin' and assignment.operator.user_id != request.user.id:
+                return Response({"error": "Unauthorized to update this assignment."}, status=status.HTTP_403_FORBIDDEN)
+            booking = Booking.objects.select_for_update().select_related('equipment', 'equipment__owner', 'farmer').get(pk=assignment.booking_id)
+            current_status = assignment.status
+            allowed_next = VALID_TRANSITIONS.get(current_status, [])
+            if target_status not in allowed_next:
+                return Response({
+                    "error": f"Invalid transition from '{current_status}' to '{target_status}'. Allowed: {allowed_next}"
+                }, status=status.HTTP_400_BAD_REQUEST)
+            if assignment.expires_at and assignment.expires_at <= timezone.now() and current_status == 'REQUESTED':
+                return Response({"error": "This operator offer has expired."}, status=status.HTTP_410_GONE)
 
-    current_status = assignment.status
-    allowed_next = VALID_TRANSITIONS.get(current_status, [])
+            note = str(request.data.get('note') or '')[:1000]
+            now = timezone.now()
+            if ('latitude' in request.data) != ('longitude' in request.data):
+                return Response({"error": "latitude and longitude must be supplied together."}, status=status.HTTP_400_BAD_REQUEST)
+            if 'latitude' in request.data:
+                try:
+                    latitude, longitude = float(request.data['latitude']), float(request.data['longitude'])
+                except (TypeError, ValueError):
+                    return Response({"error": "Invalid GPS coordinates."}, status=status.HTTP_400_BAD_REQUEST)
+                if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+                    return Response({"error": "GPS coordinates are out of range."}, status=status.HTTP_400_BAD_REQUEST)
+                assignment.current_operator_lat = latitude
+                assignment.current_operator_lng = longitude
+                assignment.operator.current_latitude = latitude
+                assignment.operator.current_longitude = longitude
+                assignment.operator.save(update_fields=['current_latitude', 'current_longitude', 'updated_at'])
+            if 'estimated_arrival_minutes' in request.data:
+                try:
+                    eta_minutes = int(request.data['estimated_arrival_minutes'])
+                except (TypeError, ValueError):
+                    return Response({"error": "estimated_arrival_minutes must be an integer."}, status=status.HTTP_400_BAD_REQUEST)
+                if not 0 <= eta_minutes <= 24 * 60:
+                    return Response({"error": "estimated_arrival_minutes is out of range."}, status=status.HTTP_400_BAD_REQUEST)
+                assignment.estimated_arrival_minutes = eta_minutes
+                assignment.eta_timestamp = now + timezone.timedelta(minutes=eta_minutes)
 
-    if target_status not in allowed_next and not is_admin:
-        return Response({
-            "error": f"Invalid transition from '{current_status}' to '{target_status}'. Allowed: {allowed_next}"
-        }, status=status.HTTP_400_BAD_REQUEST)
+            assignment.status = target_status
+            assignment.status_notes = note
+            if target_status == 'ARRIVED_AT_PICKUP':
+                assignment.pickup_arrival_at = now
+            elif target_status == 'MACHINE_COLLECTED':
+                assignment.machine_collected_at = now
+            elif target_status == 'ARRIVED_AT_FARM':
+                assignment.farm_arrival_at = now
+            elif target_status == 'IN_PROGRESS':
+                assignment.work_started_at = now
+            elif target_status == 'COMPLETED':
+                assignment.completed_at = now
+                assignment.operator.total_jobs_completed += 1
+                assignment.operator.save(update_fields=['total_jobs_completed', 'updated_at'])
+            elif target_status == 'CANCELLED':
+                assignment.cancelled_at = now
+            assignment.save()
 
-    note = request.data.get('note', '')
-    now = timezone.now()
-
-    with transaction.atomic():
-        assignment.status = target_status
-        assignment.status_notes = note
-
-        # Optional live GPS update passed with the status transition
-        if 'latitude' in request.data and 'longitude' in request.data:
-            try:
-                assignment.current_operator_lat = float(request.data['latitude'])
-                assignment.current_operator_lng = float(request.data['longitude'])
-                assignment.operator.current_latitude = assignment.current_operator_lat
-                assignment.operator.current_longitude = assignment.current_operator_lng
-                assignment.operator.save()
-            except (ValueError, TypeError):
-                pass
-
-        if 'estimated_arrival_minutes' in request.data:
-            try:
-                mins = int(request.data['estimated_arrival_minutes'])
-                assignment.estimated_arrival_minutes = mins
-                assignment.eta_timestamp = now + timezone.timedelta(minutes=mins)
-            except (ValueError, TypeError):
-                pass
-
-        # Update specific milestone timestamps
-        if target_status == 'ARRIVED_AT_PICKUP':
-            assignment.pickup_arrival_at = now
-            Notification.objects.create(
-                user=assignment.booking.equipment.owner,
-                content=f"Operator {assignment.operator.full_name or user.username} has ARRIVED at your location to collect {assignment.booking.equipment.title}."
+            sync_booking_status_from_assignment(assignment, target_status, assignment.operator.user)
+            if target_status in {'COMPLETED', 'CANCELLED'}:
+                _release_operator_availability(assignment.operator)
+            JobStatusHistory.objects.create(
+                assignment=assignment,
+                from_status=current_status,
+                to_status=target_status,
+                operator_lat=assignment.current_operator_lat,
+                operator_lng=assignment.current_operator_lng,
+                note=note,
             )
-            Notification.objects.create(
-                user=assignment.booking.farmer,
-                content=f"Operator arrived at equipment pickup location for booking #{assignment.booking.id}."
-            )
-
-        elif target_status == 'MACHINE_COLLECTED':
-            assignment.machine_collected_at = now
-            Notification.objects.create(
-                user=assignment.booking.equipment.owner,
-                content=f"Machinery handover confirmed! {assignment.booking.equipment.title} has been collected by Operator {assignment.operator.full_name or user.username}."
-            )
-            Notification.objects.create(
-                user=assignment.booking.farmer,
-                content=f"Machine collected! Operator is now preparing to transit to your farm."
-            )
-
-        elif target_status == 'TRAVELLING_TO_FARM':
-            Notification.objects.create(
-                user=assignment.booking.farmer,
-                content=f"Operator is currently travelling to your farm with {assignment.booking.equipment.title}. Live tracking active!"
-            )
-
-        elif target_status == 'ARRIVED_AT_FARM':
-            assignment.farm_arrival_at = now
-            Notification.objects.create(
-                user=assignment.booking.farmer,
-                content=f"Operator has arrived at your farm. Preparing for machinery setup and field work."
-            )
-
-        elif target_status == 'IN_PROGRESS':
-            assignment.work_started_at = now
-            # Synchronize Booking status
-            assignment.booking.status = 'In Progress'
-            assignment.booking.save()
-            Notification.objects.create(
-                user=assignment.booking.farmer,
-                content=f"Field work started for Booking #{assignment.booking.id}."
-            )
-            Notification.objects.create(
-                user=assignment.booking.equipment.owner,
-                content=f"Operation started on farm for your {assignment.booking.equipment.title}."
-            )
-
-        elif target_status == 'COMPLETED':
-            assignment.completed_at = now
-            assignment.operator.current_work_status = 'Available'
-            assignment.operator.total_jobs_completed += 1
-            assignment.operator.save()
-
-            # Synchronize booking lifecycle without fabricating a payment release.
-            booking = assignment.booking
-            booking.status = 'Completed'
-            booking.escrow_status = resolve_booking_escrow_status(booking, completed=True)
-            booking.equipment.is_available = True
-            booking.equipment.save()
-            booking.save()
-
-            Notification.objects.create(
-                user=booking.farmer,
-                content=f"Job #{assignment.id} COMPLETED successfully! Please leave a review for the operator & machine."
-            )
-            owner_message = (
-                f"Job #{assignment.id} completed. Escrow released for booking #{booking.id}."
-                if booking.escrow_status == 'Released'
-                else f"Job #{assignment.id} completed for booking #{booking.id}. Payment status: {booking.payment_status}."
-            )
-            Notification.objects.create(
-                user=booking.equipment.owner,
-                content=owner_message
-            )
-
-        elif target_status == 'CANCELLED':
-            assignment.cancelled_at = now
-            assignment.operator.current_work_status = 'Available'
-            assignment.operator.save()
-
-        assignment.save()
-
-        # Log history
-        JobStatusHistory.objects.create(
-            assignment=assignment,
-            from_status=current_status,
-            to_status=target_status,
-            operator_lat=assignment.current_operator_lat,
-            operator_lng=assignment.current_operator_lng,
-            note=note
+            if target_status in {'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM'}:
+                Notification.objects.create(user=booking.farmer, content=f"Operator job #{assignment.id} advanced to {target_status.replace('_', ' ').title()}.")
+                Notification.objects.create(user=booking.equipment.owner, content=f"Operator job #{assignment.id} advanced to {target_status.replace('_', ' ').title()}.")
+    except OperatorJobAssignment.DoesNotExist:
+        return Response({"error": "Job assignment not found."}, status=status.HTTP_404_NOT_FOUND)
+    except Booking.DoesNotExist:
+        return Response({"error": "Booking not found."}, status=status.HTTP_404_NOT_FOUND)
+    except BookingTransitionError as exc:
+        return Response({"error": str(exc.detail[0] if isinstance(exc.detail, list) else exc.detail)}, status=status.HTTP_409_CONFLICT)
+    assignment.refresh_from_db()
+    response_data = OperatorJobAssignmentSerializer(assignment, context={'request': request}).data
+    if target_status == 'CANCELLED' and booking.payment_status == 'Captured':
+        from .payment_views import refund_cancelled_booking
+        refund_response = refund_cancelled_booking(
+            booking.id, request.user, 'Operator cancelled the active delivery job.', system_initiated=True
         )
-
-    return Response(OperatorJobAssignmentSerializer(assignment).data)
+        response_data['refund'] = {
+            'http_status': refund_response.status_code,
+            **(refund_response.data if isinstance(refund_response.data, dict) else {'message': 'Refund request recorded.'}),
+        }
+    return Response(response_data, status=status.HTTP_200_OK)
 
 
 # --- LIVE GPS TRACKING & ROUTE UPDATES ---
@@ -821,6 +823,8 @@ def update_operator_location_view(request, pk):
     except (ValueError, TypeError):
         return Response({"error": "Invalid coordinate numbers."}, status=status.HTTP_400_BAD_REQUEST)
 
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+        return Response({"error": "GPS coordinates are out of range."}, status=status.HTTP_400_BAD_REQUEST)
     assignment.current_operator_lat = lat
     assignment.current_operator_lng = lng
 
@@ -828,12 +832,21 @@ def update_operator_location_view(request, pk):
     # If before machine pickup -> distance to pickup
     # If after machine pickup -> distance to farm destination
     if assignment.status in ['ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP']:
-        target_lat = float(assignment.pickup_latitude)
-        target_lng = float(assignment.pickup_longitude)
+        target_lat = (float(assignment.pickup_latitude) if assignment.pickup_latitude is not None else None)
+        target_lng = (float(assignment.pickup_longitude) if assignment.pickup_longitude is not None else None)
     else:
-        target_lat = float(assignment.destination_latitude)
-        target_lng = float(assignment.destination_longitude)
+        target_lat = (float(assignment.destination_latitude) if assignment.destination_latitude is not None else None)
+        target_lng = (float(assignment.destination_longitude) if assignment.destination_longitude is not None else None)
 
+    if target_lat is None or target_lng is None:
+        assignment.estimated_travel_distance_km = None
+        assignment.estimated_arrival_minutes = None
+        assignment.eta_timestamp = None
+        assignment.save()
+        assignment.operator.current_latitude = lat
+        assignment.operator.current_longitude = lng
+        assignment.operator.save()
+        return Response({"assignment_id": assignment.id, "status": assignment.status, "current_lat": lat, "current_lng": lng, "estimated_travel_distance_km": None, "estimated_arrival_minutes": None, "eta_timestamp": None})
     dist_km = haversine_distance(lat, lng, target_lat, target_lng)
     assignment.estimated_travel_distance_km = round(dist_km, 1)
     
@@ -883,7 +896,13 @@ def get_job_tracking_data_view(request, pk):
     if not (is_operator or is_farmer or is_owner or is_admin):
         return Response({"error": "Unauthorized access to job tracking data."}, status=status.HTTP_403_FORBIDDEN)
 
-    # Only share live coordinates if job is active or recently finished
+    # Do not expose the Operator's live position/contact or farm route before they accept.
+    if assignment.status not in {
+        'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED',
+        'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS', 'COMPLETED',
+    }:
+        return Response({"error": "Live tracking is available after the Operator accepts the assignment."}, status=status.HTTP_409_CONFLICT)
+
     return Response({
         "assignment_id": assignment.id,
         "booking_id": assignment.booking.id,
@@ -893,20 +912,20 @@ def get_job_tracking_data_view(request, pk):
             "name": assignment.operator.full_name or assignment.operator.user.username,
             "phone": assignment.operator.phone or assignment.operator.user.phone_number,
             "rating": assignment.operator.user.reliability_score,
-            "current_latitude": float(assignment.current_operator_lat),
-            "current_longitude": float(assignment.current_operator_lng),
+            "current_latitude": (float(assignment.current_operator_lat) if assignment.current_operator_lat is not None else None),
+            "current_longitude": (float(assignment.current_operator_lng) if assignment.current_operator_lng is not None else None),
         },
         "pickup": {
             "address": assignment.pickup_address,
-            "latitude": float(assignment.pickup_latitude),
-            "longitude": float(assignment.pickup_longitude),
+            "latitude": (float(assignment.pickup_latitude) if assignment.pickup_latitude is not None else None),
+            "longitude": (float(assignment.pickup_longitude) if assignment.pickup_longitude is not None else None),
             "owner_name": assignment.booking.equipment.owner.username,
             "owner_phone": assignment.booking.equipment.owner.phone_number
         },
         "destination": {
             "address": assignment.destination_address,
-            "latitude": float(assignment.destination_latitude),
-            "longitude": float(assignment.destination_longitude),
+            "latitude": (float(assignment.destination_latitude) if assignment.destination_latitude is not None else None),
+            "longitude": (float(assignment.destination_longitude) if assignment.destination_longitude is not None else None),
             "farmer_name": assignment.booking.farmer.username,
             "farmer_phone": assignment.booking.farmer.phone_number
         },
@@ -947,6 +966,11 @@ def owner_request_operator_view(request, booking_id):
     if booking.equipment.owner != user and user.role != 'Admin':
         return Response({"error": "Only the machine owner or Admin can request an operator for this equipment."}, status=status.HTTP_403_FORBIDDEN)
 
+    if booking.status not in {'Approved', 'Awaiting Dispatch'}:
+        return Response({"error": "Owner approval is required before operator dispatch."}, status=status.HTTP_409_CONFLICT)
+    if not booking.requires_operator:
+        return Response({"error": "The Farmer did not request an operator for this booking."}, status=status.HTTP_409_CONFLICT)
+
     # Avoid duplicate active operator request
     existing_active = OperatorJobAssignment.objects.filter(
         booking=booking,
@@ -957,11 +981,8 @@ def owner_request_operator_view(request, booking_id):
     if existing_active:
         return Response({
             "message": f"An active operator assignment (#{existing_active.id}) already exists in status '{existing_active.status}'.",
-            "assignment": OperatorJobAssignmentSerializer(existing_active).data
+            "assignment": OperatorJobAssignmentSerializer(existing_active, context={'request': request}).data
         }, status=status.HTTP_200_OK)
-
-    booking.requires_operator = True
-    booking.save()
 
     assignment = dispatch_booking_to_matching_operators(booking)
     if assignment:
@@ -969,8 +990,8 @@ def owner_request_operator_view(request, booking_id):
             user=booking.farmer,
             content=f"Machine owner {user.username} requested an operator for Booking #{booking.id}. AI match initiated."
         )
-        return Response(OperatorJobAssignmentSerializer(assignment).data, status=status.HTTP_201_CREATED)
+        return Response(OperatorJobAssignmentSerializer(assignment, context={'request': request}).data, status=status.HTTP_201_CREATED)
     else:
         return Response({
-            "message": "Operator request recorded. No online verified operators are currently in radius, will auto-dispatch once an operator goes online."
-        }, status=status.HTTP_200_OK)
+            "error": "No verified, qualified operator is currently available for the requested schedule. Try again later or choose another match."
+        }, status=status.HTTP_409_CONFLICT)

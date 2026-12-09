@@ -135,6 +135,27 @@ const getMockDB = () => {
 
   if (db && db.users && Array.isArray(db.users)) {
     db.equipment = normalizeEquipmentApproval(db.equipment);
+    db.bookings = Array.isArray(db.bookings) ? db.bookings : [];
+    db.payment_transactions = Array.isArray(db.payment_transactions) ? db.payment_transactions : [];
+    db.bookings.forEach(booking => {
+      const simulatedPayment = String(booking.razorpay_payment_id || '').startsWith('mock_pay_');
+      booking.escrow_status = 'N/A';
+      if (simulatedPayment && ['Captured', 'Refund Pending', 'Refunded'].includes(booking.payment_status)) {
+        booking.payment_status = 'Simulated';
+        booking.paid_at = null;
+      }
+    });
+    db.payment_transactions.forEach(payment => {
+      const isMockPayment = String(payment.razorpay_order_id || '').startsWith('order_mock_') ||
+        String(payment.razorpay_order_id || '').startsWith('order_test_') ||
+        String(payment.razorpay_payment_id || '').startsWith('mock_pay_');
+      if (isMockPayment && ['Captured', 'Refund Pending', 'Refunded'].includes(payment.status)) {
+        payment.status = 'Simulated';
+        payment.refund_id = null;
+        payment.refund_amount = 0;
+        payment.error_description = 'Local demo only; no payment-provider capture or refund occurred.';
+      }
+    });
     // Synchronize passwords and demo accounts in existing localStorage DB
     puneDemoAccounts.forEach(acc => {
       const existing = db.users.find(u => (u.email && u.email.toLowerCase() === acc.email.toLowerCase()) || u.username === acc.username);
@@ -1001,6 +1022,13 @@ const saveMockDB = (db) => {
 
 const mockApiRouter = async (endpoint, options = {}) => {
   const db = getMockDB();
+  db.equipment = Array.isArray(db.equipment) ? normalizeEquipmentApproval(db.equipment) : [];
+  db.bookings = Array.isArray(db.bookings) ? db.bookings : [];
+  db.notifications = Array.isArray(db.notifications) ? db.notifications : [];
+  db.operator_profiles = Array.isArray(db.operator_profiles) ? db.operator_profiles : [];
+  db.booking_quotes = Array.isArray(db.booking_quotes) ? db.booking_quotes : [];
+  db.operator_assignments = Array.isArray(db.operator_assignments) ? db.operator_assignments : [];
+  db.payment_transactions = Array.isArray(db.payment_transactions) ? db.payment_transactions : [];
   const token = localStorage.getItem('accessToken');
   let currentUser = null;
   if (token) {
@@ -1068,6 +1096,497 @@ const mockApiRouter = async (endpoint, options = {}) => {
   };
   const queryParams = getQueryParams(endpoint);
   const cleanEndpoint = endpoint.split('?')[0];
+
+  const activeBookingStatuses = new Set(['Pending', 'Approved', 'Awaiting Dispatch', 'In Transit', 'Arrived', 'In Progress']);
+  const activeAssignmentStatuses = new Set([
+    'REQUESTED', 'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP',
+    'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS'
+  ]);
+  const parseMockBoolean = (value, name, fallback = false) => {
+    if (value === undefined || value === null) return fallback;
+    if (typeof value === 'boolean') return value;
+    if (value === 0 || value === 1) return Boolean(value);
+    if (typeof value === 'string') {
+      const normalized = value.trim().toLowerCase();
+      if (['true', '1', 'yes', 'on'].includes(normalized)) return true;
+      if (['false', '0', 'no', 'off', ''].includes(normalized)) return false;
+    }
+    throw new Error(`${name} must be a boolean.`);
+  };
+  const finiteNumber = (value, name, min, max) => {
+    if (value === undefined || value === null || value === '') throw new Error(`${name} is required.`);
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed) || parsed < min || parsed > max) throw new Error(`${name} must be a finite number from ${min} to ${max}.`);
+    return parsed;
+  };
+  const distanceKm = (lat1, lng1, lat2, lng2) => {
+    const coordinates = [lat1, lng1, lat2, lng2].map(Number);
+    if (!coordinates.every(Number.isFinite)) return 99999;
+    const [latitude1, longitude1, latitude2, longitude2] = coordinates;
+    const rad = Math.PI / 180;
+    const dLat = (latitude2 - latitude1) * rad;
+    const dLng = (longitude2 - longitude1) * rad;
+    const a = Math.min(1, Math.max(0,
+      Math.sin(dLat / 2) ** 2 + Math.cos(latitude1 * rad) * Math.cos(latitude2 * rad) * Math.sin(dLng / 2) ** 2
+    ));
+    return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  };
+  const hasEquipmentConflict = (equipmentId, startMs, endMs, pendingBookings = []) => {
+    const overlaps = (booking) => {
+      if (Number(booking.equipment) !== Number(equipmentId) || !activeBookingStatuses.has(booking.status)) return false;
+      const existingStart = new Date(booking.start_date).getTime();
+      const existingEnd = new Date(booking.end_date).getTime();
+      return Number.isFinite(existingStart) && Number.isFinite(existingEnd) && existingStart < endMs && existingEnd > startMs;
+    };
+    return db.bookings.some(overlaps) || pendingBookings.some(overlaps);
+  };
+
+  const roundMoney = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
+  const normalizeMockCoordinate = (value) => Math.round(Number(value) * 1e6) / 1e6;
+  const equipmentLatitude = (equipment) => Number(equipment.location_latitude ?? equipment.latitude);
+  const equipmentLongitude = (equipment) => Number(equipment.location_longitude ?? equipment.longitude);
+  const seasonForDate = (date) => {
+    const month = date.getUTCMonth() + 1;
+    if ([6, 7, 8, 9].includes(month)) return 'Kharif Peak Sowing';
+    if ([10, 11].includes(month)) return 'Kharif Harvest & Rabi Sowing';
+    if ([12, 1].includes(month)) return 'Rabi Crop Care';
+    if ([2, 3, 4].includes(month)) return 'Rabi Harvest & Summer Prep';
+    return 'Summer Off-Season';
+  };
+  const seasonalFactorFor = (season, category) => {
+    const normalized = String(category || '').trim().toLowerCase();
+    if (season === 'Kharif Peak Sowing') {
+      return ['tractor', 'rotavator', 'plough', 'cultivator', 'seed'].some(word => normalized.includes(word))
+        ? [1.15, 'Peak Kharif sowing window: High regional soil preparation activity (+15%)']
+        : [1.05, 'Active Kharif farming season (+5%)'];
+    }
+    if (season === 'Kharif Harvest & Rabi Sowing') {
+      if (normalized.includes('harvester')) return [1.25, 'Peak autumn harvesting season: Maximum grain & crop harvesting (+25%)'];
+      if (['tractor', 'rotavator', 'seeder', 'cultivator', 'plough'].some(word => normalized.includes(word))) {
+        return [1.15, 'Rabi sowing preparation & post-harvest transport (+15%)'];
+      }
+      return [1.05, 'High-demand transition period (+5%)'];
+    }
+    if (season === 'Rabi Crop Care') {
+      if (['sprayer', 'protection'].some(word => normalized.includes(word))) return [1.20, 'Peak crop protection & chemical spraying period (+20%)'];
+      if (normalized.includes('tractor')) return [1.00, 'Standard regular season rate (1.0x)'];
+      return [0.95, 'Moderate agricultural activity (-5%)'];
+    }
+    if (season === 'Rabi Harvest & Summer Prep') {
+      return normalized.includes('harvester')
+        ? [1.20, 'Rabi grain harvest window (+20%)']
+        : [1.05, 'Summer harvest operations (+5%)'];
+    }
+    return [0.88, 'Summer off-season promotional discount (-12%)'];
+  };
+  const calculateMockDemand = (equipment, startMs, endMs) => {
+    const equipmentId = Number(equipment.id);
+    const eqLat = equipmentLatitude(equipment);
+    const eqLng = equipmentLongitude(equipment);
+    const peers = db.equipment.filter(item =>
+      Number(item.id) !== equipmentId &&
+      item.approval_status === 'Approved' &&
+      item.category === equipment.category &&
+      Math.round(distanceKm(eqLat, eqLng, equipmentLatitude(item), equipmentLongitude(item)) * 100) / 100 <= 35
+    );
+    const clusterIds = new Set([equipmentId, ...peers.map(item => Number(item.id))]);
+    const overlappingJobs = db.bookings.filter(booking => {
+      if (!clusterIds.has(Number(booking.equipment)) || !activeBookingStatuses.has(booking.status)) return false;
+      const existingStart = new Date(booking.start_date).getTime();
+      const existingEnd = new Date(booking.end_date).getTime();
+      return Number.isFinite(existingStart) && Number.isFinite(existingEnd) && existingStart < endMs && existingEnd > startMs;
+    }).length;
+    const utilizationRatio = overlappingJobs / Math.max(1, clusterIds.size);
+    if (utilizationRatio >= 0.70) return [1.20, 'High Demand', `High local cluster utilization (${overlappingJobs} active jobs for ${clusterIds.size} machines, +20%)`];
+    if (utilizationRatio >= 0.35) return [1.10, 'Medium Demand', `Moderate regional demand (${overlappingJobs} active jobs in area, +10%)`];
+    if (utilizationRatio <= 0.10) return [0.92, 'Low Demand', 'Plentiful machinery available in cluster (Prompt-booking discount, -8%)'];
+    return [1.00, 'Normal Demand', 'Standard cluster equipment availability (1.0x)'];
+  };
+
+  const createMockQuote = (input) => {
+    if (!['Farmer', 'Admin'].includes(currentUser?.role)) throw new Error('Only Farmers can request booking quotes.');
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Quote request body must be a JSON object.');
+    const rawEquipmentId = input.equipment_id || input.equipment;
+    const equipmentId = Number(rawEquipmentId);
+    if (!Number.isInteger(equipmentId)) throw new Error('equipment_id must be an integer.');
+    const equipment = db.equipment.find(item => Number(item.id) === equipmentId && item.approval_status === 'Approved');
+    if (!equipment) throw new Error('Approved equipment listing not found.');
+
+    if (!input.start_date || !input.end_date) throw new Error('Both start_date and end_date are required.');
+    const start = new Date(input.start_date);
+    const end = new Date(input.end_date);
+    const startMs = start.getTime();
+    const endMs = end.getTime();
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) throw new Error('start_date and end_date must be valid ISO-8601 datetimes.');
+    if (endMs <= startMs) throw new Error('end_date must be strictly after start_date.');
+    if (startMs <= Date.now()) throw new Error('start_date must be in the future.');
+    const hours = (endMs - startMs) / 3600000;
+    if (hours <= 0 || hours > 24 * 90) throw new Error('Booking duration must be between one minute and 90 days.');
+
+    const rentalType = String(input.rental_type || 'hourly').trim().toLowerCase();
+    if (!['hourly', 'daily'].includes(rentalType)) throw new Error("rental_type must be either 'hourly' or 'daily'.");
+    const billedUnits = rentalType === 'daily' ? Math.max(1, Math.ceil(hours / 24)) : Math.round(Math.max(1, hours) * 100) / 100;
+    if (input.duration !== undefined && input.duration !== null && input.duration !== '') {
+      const requestedDuration = Number(input.duration);
+      const tolerance = rentalType === 'hourly' ? 0.02 : 0.01;
+      if (!Number.isFinite(requestedDuration) || requestedDuration < 0.01 || requestedDuration > 24 * 90 || Math.abs(requestedDuration - billedUnits) > tolerance) {
+        throw new Error('duration must match the selected start_date/end_date interval.');
+      }
+    }
+
+    const acreage = Number(input.acreage === undefined ? 2 : input.acreage);
+    if (!Number.isFinite(acreage) || acreage < 0.01 || acreage > 10000) throw new Error('acreage must be a valid number from 0.01 to 10000.');
+    const requiresOperator = parseMockBoolean(input.requires_operator, 'requires_operator');
+    const insuranceOptIn = parseMockBoolean(input.insurance_opt_in, 'insurance_opt_in');
+    const microRentalShared = parseMockBoolean(input.micro_rental_shared, 'micro_rental_shared');
+    const rawDelivery = String(input.delivery_option || 'Pickup').trim().toLowerCase();
+    if (!['pickup', 'delivery'].includes(rawDelivery)) throw new Error("delivery_option must be 'Pickup' or 'Delivery'.");
+    const deliveryOption = rawDelivery === 'delivery' ? 'Delivery' : 'Pickup';
+    const latInput = input.farm_latitude !== undefined ? input.farm_latitude : input.farmer_lat;
+    const lngInput = input.farm_longitude !== undefined ? input.farm_longitude : input.farmer_lng;
+    const farmerLat = finiteNumber(latInput, 'farmer_lat', -90, 90);
+    const farmerLng = finiteNumber(lngInput, 'farmer_lng', -180, 180);
+    const farmAddress = String(input.farm_address || input.farmer_address || '').trim();
+    if ((deliveryOption === 'Delivery' || requiresOperator) && !farmAddress) {
+      throw new Error('farm_address is required for delivery or operator bookings.');
+    }
+    if (farmAddress.length > 255) throw new Error('farm_address must be 255 characters or fewer.');
+    const farmingOperation = String(input.farming_operation || 'Land Preparation').trim();
+    if (!farmingOperation || farmingOperation.length > 100) throw new Error('farming_operation must contain 1 to 100 characters.');
+
+    const normalizedFarmerLat = normalizeMockCoordinate(farmerLat);
+    const normalizedFarmerLng = normalizeMockCoordinate(farmerLng);
+    const normalizedStart = start.toISOString();
+    const normalizedEnd = end.toISOString();
+    const equipmentLat = equipmentLatitude(equipment);
+    const equipmentLng = equipmentLongitude(equipment);
+    const distance = Math.round(distanceKm(normalizedFarmerLat, normalizedFarmerLng, equipmentLat, equipmentLng) * 100) / 100;
+    const conflicts = hasEquipmentConflict(equipmentId, startMs, endMs);
+    const hourlyRate = Number(equipment.rental_price_per_hour || 0);
+    const unitRate = rentalType === 'daily' ? roundMoney(hourlyRate * 8) : hourlyRate;
+    const rawBase = roundMoney(unitRate * billedUnits);
+    const seasonName = seasonForDate(start);
+    const [seasonalFactor, seasonalReason] = seasonalFactorFor(seasonName, equipment.category);
+    const [demandFactor, demandLevel, demandReason] = calculateMockDemand(equipment, startMs, endMs);
+    const combinedMultiplier = Math.max(0.80, Math.min(1.35, Math.round(seasonalFactor * demandFactor * 1000) / 1000));
+    const adjustedRental = roundMoney(rawBase * combinedMultiplier);
+    const demandAdjustment = roundMoney(adjustedRental - rawBase);
+    const operatorRate = rentalType === 'daily' ? 1200 : 150;
+    const operatorCharges = requiresOperator ? roundMoney(operatorRate * billedUnits) : 0;
+    const operatorExplanation = !requiresOperator
+      ? 'Self-drive rental (No operator requested)'
+      : rentalType === 'daily'
+        ? `Certified operator: ${billedUnits} day(s) @ ₹${operatorRate}/day`
+        : `Certified operator: ${billedUnits} hr(s) @ ₹${operatorRate}/hr`;
+    let discountPct = 0;
+    let discountReason = 'Standard rate tier';
+    if (rentalType === 'daily') {
+      if (billedUnits >= 7) {
+        discountPct = 0.10;
+        discountReason = 'Weekly multi-day rental discount (-10%)';
+      } else if (billedUnits >= 3) {
+        discountPct = 0.05;
+        discountReason = 'Multi-day rental discount (-5%)';
+      }
+    } else if (billedUnits >= 16) {
+      discountPct = 0.08;
+      discountReason = 'Extended shift discount (16+ hours, -8%)';
+    } else if (billedUnits >= 8) {
+      discountPct = 0.05;
+      discountReason = 'Full-day shift hourly discount (8+ hours, -5%)';
+    }
+    const durationDiscount = roundMoney(adjustedRental * discountPct);
+    const sharedDiscount = microRentalShared ? roundMoney(adjustedRental * 0.40) : 0;
+    const totalDiscounts = roundMoney(durationDiscount + sharedDiscount);
+    const insuranceUnits = rentalType === 'daily' ? billedUnits : Math.max(1, Math.ceil(billedUnits / 24));
+    const insuranceCharges = insuranceOptIn ? roundMoney(150 * insuranceUnits) : 0;
+    const transportCharges = deliveryOption === 'Delivery' ? roundMoney(Math.max(200, distance * 20)) : 0;
+    const transportExplanation = deliveryOption === 'Delivery'
+      ? `Farm gate delivery: ${distance} km @ ₹20.0/km (Min ₹200)`
+      : 'Self-pickup from owner location (₹0.00)';
+    const taxable = Math.max(0, adjustedRental + operatorCharges + transportCharges + insuranceCharges - totalDiscounts);
+    const taxes = roundMoney(taxable * 0.05);
+    const estimatedTotal = roundMoney(taxable + taxes);
+    const now = Date.now();
+    const quoteId = `qte_${now.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    const expiresAt = new Date(now + 15 * 60000).toISOString();
+    const payload = {
+      equipment_id: equipmentId,
+      start_date: normalizedStart,
+      end_date: normalizedEnd,
+      rental_type: rentalType,
+      duration: billedUnits,
+      acreage,
+      farming_operation: farmingOperation,
+      requires_operator: requiresOperator,
+      delivery_option: deliveryOption,
+      insurance_opt_in: insuranceOptIn,
+      micro_rental_shared: microRentalShared,
+      farmer_lat: normalizedFarmerLat,
+      farmer_lng: normalizedFarmerLng,
+      farm_address: farmAddress,
+    };
+    const pricingBreakdown = {
+      unit_base_rate: unitRate,
+      rate_unit: rentalType === 'daily' ? 'day' : 'hour',
+      billed_units: billedUnits,
+      raw_base_rental: rawBase,
+      season_name: seasonName,
+      seasonal_factor: seasonalFactor,
+      seasonal_reason: seasonalReason,
+      demand_level: demandLevel,
+      demand_factor: demandFactor,
+      demand_reason: demandReason,
+      combined_multiplier: combinedMultiplier,
+      adjusted_rental: adjustedRental,
+      demand_adjustment: demandAdjustment,
+      requires_operator: requiresOperator,
+      operator_charges: operatorCharges,
+      operator_explanation: operatorExplanation,
+      delivery_option: deliveryOption,
+      transport_charges: transportCharges,
+      transport_explanation: transportExplanation,
+      insurance_opt_in: insuranceOptIn,
+      insurance_charges: insuranceCharges,
+      duration_discount_pct: Math.round(discountPct * 100),
+      duration_discount_amount: durationDiscount,
+      duration_discount_reason: discountReason,
+      micro_rental_shared: microRentalShared,
+      shared_coop_discount: sharedDiscount,
+      total_discounts: totalDiscounts,
+      gst_tax_rate_pct: 5,
+      taxes_amount: taxes,
+      estimated_total: estimatedTotal,
+    };
+    const quote = {
+      quote_id: quoteId,
+      quote_expires_at: expiresAt,
+      is_expired: false,
+      equipment_id: equipment.id,
+      equipment_title: equipment.title,
+      equipment_category: equipment.category,
+      equipment_image: equipment.image_url,
+      owner_id: equipment.owner,
+      owner_name: equipment.owner_name || 'Equipment Owner',
+      owner_rating: equipment.owner_rating || 4.8,
+      farmer_location: { latitude: normalizedFarmerLat, longitude: normalizedFarmerLng },
+      equipment_location: { latitude: equipmentLat, longitude: equipmentLng, address: equipment.address || '' },
+      distance_km: distance,
+      acreage,
+      farming_operation: farmingOperation,
+      rental_type: rentalType,
+      duration: billedUnits,
+      start_date: normalizedStart,
+      end_date: normalizedEnd,
+      pricing_breakdown: pricingBreakdown,
+      is_available: equipment.is_available !== false && !conflicts,
+      has_conflict: conflicts,
+      conflict_message: conflicts ? 'Selected time slot conflicts with another reservation for this machinery.' : null,
+    };
+    db.booking_quotes.push({
+      quote_id: quoteId,
+      farmer: currentUser.id,
+      equipment: equipment.id,
+      start_date: normalizedStart,
+      end_date: normalizedEnd,
+      payload,
+      pricing_breakdown: pricingBreakdown,
+      total_amount: estimatedTotal,
+      expires_at: expiresAt,
+      booking_id: null,
+      consumed_at: null,
+      created_at: new Date(now).toISOString(),
+    });
+    saveMockDB(db);
+    return quote;
+  };
+
+  const buildValidatedCartItem = (quote, input) => {
+    const breakdown = quote.pricing_breakdown;
+    const quotePayload = db.booking_quotes.find(item => item.quote_id === quote.quote_id)?.payload || {};
+    return {
+      latitude: quote.farmer_location.latitude,
+      longitude: quote.farmer_location.longitude,
+      farmer_lat: quote.farmer_location.latitude,
+      farmer_lng: quote.farmer_location.longitude,
+      farm_address: quotePayload.farm_address || input.farm_address || input.farmer_address || '',
+      quote_id: quote.quote_id,
+      quote_expires_at: quote.quote_expires_at,
+      equipment_id: quote.equipment_id,
+      equipment_title: quote.equipment_title,
+      equipment_category: quote.equipment_category,
+      equipment_image: quote.equipment_image,
+      owner_id: quote.owner_id,
+      owner_name: quote.owner_name,
+      distance_km: quote.distance_km,
+      farming_operation: quote.farming_operation,
+      acreage: quote.acreage,
+      start_date: quote.start_date,
+      end_date: quote.end_date,
+      rental_type: quote.rental_type,
+      duration: quote.duration,
+      hourly_rate: quote.rental_type === 'hourly' ? breakdown.unit_base_rate : roundMoney(breakdown.unit_base_rate / 8),
+      daily_rate: quote.rental_type === 'daily' ? breakdown.unit_base_rate : roundMoney(breakdown.unit_base_rate * 8),
+      rental_base_amount: breakdown.raw_base_rental,
+      season_name: breakdown.season_name,
+      seasonal_factor: breakdown.seasonal_factor,
+      seasonal_reason: breakdown.seasonal_reason,
+      demand_level: breakdown.demand_level,
+      demand_factor: breakdown.demand_factor,
+      demand_reason: breakdown.demand_reason,
+      adjusted_rental: breakdown.adjusted_rental,
+      demand_adjustment: breakdown.demand_adjustment,
+      requires_operator: quotePayload.requires_operator,
+      selected_operator_profile: input.selected_operator_profile ?? input.operator_id ?? null,
+      operator_charges: breakdown.operator_charges,
+      operator_charge: breakdown.operator_charges,
+      operator_explanation: breakdown.operator_explanation,
+      delivery_option: breakdown.delivery_option,
+      transport_charges: breakdown.transport_charges,
+      delivery_charge: breakdown.transport_charges,
+      transport_explanation: breakdown.transport_explanation,
+      insurance_opt_in: quotePayload.insurance_opt_in,
+      insurance_charges: breakdown.insurance_charges,
+      insurance_charge: breakdown.insurance_charges,
+      micro_rental_shared: quotePayload.micro_rental_shared,
+      duration_discount_amount: breakdown.duration_discount_amount,
+      duration_discount_reason: breakdown.duration_discount_reason,
+      shared_coop_discount: breakdown.shared_coop_discount,
+      total_discounts: breakdown.total_discounts,
+      gst_tax: breakdown.taxes_amount,
+      item_total: breakdown.estimated_total,
+      estimated_cost: breakdown.estimated_total,
+      is_available: quote.is_available,
+      has_conflict: quote.has_conflict,
+      conflict_warning: quote.conflict_message,
+    };
+  };
+
+  const prepareMockBooking = (input, user, pendingBookings = []) => {
+    if (user?.role !== 'Farmer') throw new Error('Only Farmers can create booking requests.');
+    const quoteId = String(input.quote_id || '').trim();
+    if (!quoteId) throw new Error('quote_id is required. Request and review a server quote before booking.');
+    const quote = db.booking_quotes.find(item => item.quote_id === quoteId);
+    if (!quote) throw new Error('Quote not found. Request a new quote.');
+    if (Number(quote.farmer) !== Number(user.id)) throw new Error('This quote belongs to a different Farmer.');
+    if (quote.booking_id || quote.consumed_at) throw new Error('This quote has already been used.');
+    if (new Date(quote.expires_at).getTime() <= Date.now()) throw new Error('This quote has expired. Request a new quote.');
+    const equipmentId = Number(input.equipment || input.equipment_id);
+    if (equipmentId !== Number(quote.equipment)) throw new Error('equipment does not match the accepted quote.');
+    const equipment = db.equipment.find(item => Number(item.id) === equipmentId && item.approval_status === 'Approved');
+    if (!equipment) throw new Error('Equipment listing is not approved or no longer exists.');
+    if (equipment.is_available === false) throw new Error('Equipment is marked unavailable for maintenance.');
+    const expected = quote.payload;
+    const compareDate = (value, expectedValue) => new Date(value).getTime() === new Date(expectedValue).getTime();
+    for (const field of ['start_date', 'end_date']) {
+      if (input[field] !== undefined && !compareDate(input[field], expected[field])) throw new Error(`${field} does not match the accepted quote. Request a fresh quote.`);
+    }
+    for (const field of ['requires_operator', 'insurance_opt_in', 'micro_rental_shared']) {
+      if (input[field] !== undefined && parseMockBoolean(input[field], field) !== Boolean(expected[field])) throw new Error(`${field} does not match the accepted quote. Request a fresh quote.`);
+    }
+    const numericFields = {
+      duration: 'duration', acreage: 'acreage', farmer_lat: 'farmer_lat', farmer_lng: 'farmer_lng',
+      farm_latitude: 'farmer_lat', farm_longitude: 'farmer_lng'
+    };
+    for (const [field, expectedField] of Object.entries(numericFields)) {
+      if (input[field] !== undefined && Number(input[field]) !== Number(expected[expectedField])) throw new Error(`${field} does not match the accepted quote. Request a fresh quote.`);
+    }
+    const stringFields = {
+      rental_type: 'rental_type', farming_operation: 'farming_operation', delivery_option: 'delivery_option',
+      farm_address: 'farm_address', farmer_address: 'farm_address'
+    };
+    for (const [field, expectedField] of Object.entries(stringFields)) {
+      if (input[field] !== undefined && String(input[field] || '').trim() !== String(expected[expectedField] || '').trim()) throw new Error(`${field} does not match the accepted quote. Request a fresh quote.`);
+    }
+    if (hasEquipmentConflict(equipmentId, new Date(quote.start_date).getTime(), new Date(quote.end_date).getTime(), pendingBookings)) {
+      throw new Error('Conflicting equipment reservation detected for the selected dates.');
+    }
+
+    const requiresOperator = Boolean(expected.requires_operator);
+    const rawOperatorId = input.selected_operator_profile ?? input.operator_id;
+    let selectedOperator = null;
+    if (!requiresOperator && rawOperatorId !== undefined && rawOperatorId !== null && rawOperatorId !== '') {
+      throw new Error('selected_operator_profile is only valid when requires_operator is true.');
+    }
+    if (requiresOperator && rawOperatorId !== undefined && rawOperatorId !== null && rawOperatorId !== '') {
+      selectedOperator = (db.operator_profiles || []).find(profile => Number(profile.id) === Number(rawOperatorId));
+      if (!selectedOperator || selectedOperator.verification_status !== 'Verified' || !selectedOperator.is_online || !selectedOperator.is_available) {
+        throw new Error('Selected operator is not currently verified and available.');
+      }
+      if (!(selectedOperator.supported_machinery || []).includes(equipment.category)) throw new Error('Selected operator is not certified for this equipment category.');
+      const operatorLat = Number(selectedOperator.current_latitude);
+      const operatorLng = Number(selectedOperator.current_longitude);
+      const radius = Number(selectedOperator.service_radius_km || 0);
+      if (distanceKm(operatorLat, operatorLng, equipmentLatFromDb(equipment), equipmentLngFromDb(equipment)) > radius ||
+          distanceKm(equipmentLatFromDb(equipment), equipmentLngFromDb(equipment), expected.farmer_lat, expected.farmer_lng) > radius) {
+        throw new Error('Selected operator or equipment-to-farm route exceeds the operator service radius.');
+      }
+      const overlapsAssignment = (assignment) => {
+        if (Number(assignment.operator) !== Number(selectedOperator.id) || !activeAssignmentStatuses.has(assignment.status)) return false;
+        const existing = db.bookings.find(item => Number(item.id) === Number(assignment.booking));
+        if (!existing) return false;
+        return new Date(existing.start_date).getTime() < new Date(quote.end_date).getTime() && new Date(existing.end_date).getTime() > new Date(quote.start_date).getTime();
+      };
+      if (db.operator_assignments.some(overlapsAssignment)) throw new Error('Selected operator is already reserved for an overlapping job.');
+    }
+
+    const id = Math.max(0, ...db.bookings.map(item => Number(item.id) || 0)) + 1 + pendingBookings.length;
+    const booking = {
+      id,
+      equipment: equipment.id,
+      equipment_details: {
+        id: equipment.id,
+        title: equipment.title,
+        category: equipment.category,
+        rental_price_per_hour: equipment.rental_price_per_hour,
+        location_latitude: equipmentLatFromDb(equipment),
+        location_longitude: equipmentLngFromDb(equipment),
+        address: equipment.address,
+        owner: equipment.owner,
+        owner_name: equipment.owner_name,
+        image_url: equipment.image_url,
+      },
+      farmer: user.id,
+      farmer_name: user.username,
+      start_date: quote.start_date,
+      end_date: quote.end_date,
+      farm_latitude: expected.farmer_lat,
+      farm_longitude: expected.farmer_lng,
+      farm_address: expected.farm_address,
+      status: 'Pending',
+      total_cost: quote.total_amount,
+      delivery_option: expected.delivery_option,
+      notes: input.notes || '',
+      created_at: new Date().toISOString(),
+      quote_id: quote.quote_id,
+      quote_expires_at: quote.expires_at,
+      payment_status: 'Pending',
+      escrow_status: 'N/A',
+      micro_rental_shared: expected.micro_rental_shared,
+      insurance_opt_in: expected.insurance_opt_in,
+      insurance_claim_status: expected.insurance_opt_in ? 'Pending Policy Confirmation' : 'N/A',
+      requires_operator: expected.requires_operator,
+      selected_operator_profile: selectedOperator?.id || null,
+      operator_assigned: null,
+      carbon_saved_kg: Math.round(((new Date(quote.end_date) - new Date(quote.start_date)) / 3600000) * (expected.micro_rental_shared ? 12.4 : 8.5) * 100) / 100,
+    };
+    return { booking, quote, equipment };
+  };
+
+  const equipmentLatFromDb = (equipment) => Number(equipment.location_latitude ?? equipment.latitude ?? 0);
+  const equipmentLngFromDb = (equipment) => Number(equipment.location_longitude ?? equipment.longitude ?? 0);
+  const commitMockBooking = ({ booking, quote, equipment }) => {
+    quote.booking_id = booking.id;
+    quote.consumed_at = new Date().toISOString();
+    db.bookings.push(booking);
+    db.notifications.push({
+      id: (db.notifications || []).length + 1,
+      user: equipment.owner,
+      content: `New booking request #${booking.id} from ${booking.farmer_name} for ${equipment.title} (₹${booking.total_cost}).`,
+      is_read: false,
+      created_at: new Date().toISOString(),
+    });
+  };
 
   // 1. Login
   if (cleanEndpoint === '/api/auth/login/' && method === 'POST') {
@@ -1381,75 +1900,29 @@ const mockApiRouter = async (endpoint, options = {}) => {
   }
 
   if (cleanEndpoint === '/api/bookings/' && method === 'POST') {
-    if (!currentUser) throw new Error("Unauthorized.");
-    const equip = db.equipment.find(e => e.id === parseInt(body.equipment));
-    if (!equip || equip.approval_status !== 'Approved') throw new Error("Equipment not found or not approved.");
-    if (!equip.is_available) throw new Error("Equipment is not available currently.");
-
-    const start = new Date(body.start_date);
-    const end = new Date(body.end_date);
-    const diffTime = end - start;
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-    const days = diffDays > 0 ? diffDays : 1;
-    
-    // Cost calculation (micro-rental shared cooperative rental splits the cost, insurance adds a fee)
-    let base_rate = parseFloat(equip.rental_price_per_hour);
-    let calculated_cost = base_rate * days;
-    if (body.micro_rental_shared) {
-      calculated_cost = calculated_cost * 0.5; // split 50-50 for cooperative renting
-    }
-    if (body.insurance_opt_in) {
-      calculated_cost += 150 * days; // 150 INR per day flat insurance rate
-    }
-    const total_cost = calculated_cost + (body.delivery_option === 'Delivery' ? 500 : 0);
-
-    const randomHash = () => Array.from({length: 64}, () => Math.floor(Math.random()*16).toString(16)).join('');
-    const randomIpfs = () => Array.from({length: 44}, () => Math.floor(Math.random()*16).toString(16)).join('');
-
-    const newBooking = {
-      id: db.bookings.length + 1,
-      equipment: equip.id,
-      equipment_details: {
-        id: equip.id,
-        title: equip.title,
-        category: equip.category,
-        rental_price_per_hour: equip.rental_price_per_hour,
-        owner: equip.owner,
-        owner_name: equip.owner_name,
-        image_url: equip.image_url
-      },
-      farmer: currentUser.id,
-      farmer_name: currentUser.username,
-      start_date: body.start_date,
-      end_date: body.end_date,
-      status: 'Pending',
-      total_cost,
-      delivery_option: body.delivery_option || 'Pickup',
-      notes: body.notes || '',
-      created_at: new Date().toISOString(),
-      
-      // Extended fields
-      escrow_status: 'Held', // Held when created
-      micro_rental_shared: body.micro_rental_shared || false,
-      insurance_opt_in: body.insurance_opt_in || false,
-      insurance_claim_status: body.insurance_opt_in ? 'N/A' : 'N/A',
-      carbon_saved_kg: parseFloat((body.micro_rental_shared ? 18.2 * days : 8.4 * days).toFixed(1)),
-      blockchain_contract_hash: `0x${randomHash()}`,
-      blockchain_ipfs_hash: `Qm${randomIpfs()}`
-    };
-
-    db.bookings.push(newBooking);
-
-    db.notifications.push({
-      id: db.notifications.length + 1,
-      user: equip.owner,
-      content: `New booking request from ${currentUser.username} for your ${equip.title}.`,
-      is_read: false,
-      created_at: new Date().toISOString()
-    });
-
+    if (!currentUser) throw new Error('Unauthorized.');
+    const prepared = prepareMockBooking(body, currentUser);
+    commitMockBooking(prepared);
     saveMockDB(db);
-    return newBooking;
+    return prepared.booking;
+  }
+
+  if (cleanEndpoint === '/api/bookings/batch/' && method === 'POST') {
+    if (currentUser?.role !== 'Farmer') throw new Error('Only Farmers can create booking requests.');
+    if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 10) {
+      throw new Error('items must be a non-empty list with at most 10 booking requests.');
+    }
+    const quoteIds = body.items.map(item => String(item?.quote_id || '').trim());
+    if (quoteIds.some(id => !id) || new Set(quoteIds).size !== quoteIds.length) {
+      throw new Error('Each item must contain a unique valid quote_id.');
+    }
+    const prepared = [];
+    for (const item of body.items) {
+      prepared.push(prepareMockBooking(item, currentUser, prepared.map(entry => entry.booking)));
+    }
+    prepared.forEach(commitMockBooking);
+    saveMockDB(db);
+    return prepared.map(entry => entry.booking);
   }
 
   // 11. Booking status patch
@@ -1461,12 +1934,8 @@ const mockApiRouter = async (endpoint, options = {}) => {
     const newStatus = body.status;
     booking.status = newStatus;
     
-    // Update escrow payout status
-    if (newStatus === 'Completed') {
-      booking.escrow_status = 'Released';
-    } else if (newStatus === 'Rejected') {
-      booking.escrow_status = 'Refunded';
-    }
+    // This mock has no escrow, payout, or provider-refund integration.
+    booking.escrow_status = 'N/A';
 
     const equipIndex = db.equipment.findIndex(e => e.id === booking.equipment);
     if (equipIndex !== -1) {
@@ -1641,41 +2110,72 @@ const mockApiRouter = async (endpoint, options = {}) => {
   // 15. Dashboards Analytics
   if (cleanEndpoint === '/api/dashboard/farmer/' && method === 'GET') {
     const bookings = db.bookings.filter(b => b.farmer === currentUser?.id);
-    const total_spent = bookings.filter(b => b.status === 'Completed').reduce((sum, b) => sum + parseFloat(b.total_cost), 0.0);
+    const payments = db.payment_transactions.filter(p => p.farmer === currentUser?.id &&
+      ['Captured', 'Refund Pending', 'Refunded'].includes(p.status) && p.error_code !== 'DUPLICATE_CAPTURE');
+    const grossCaptured = payments.reduce((sum, payment) => sum + (Number(payment.amount) || 0), 0);
+    const completedRefunds = payments.filter(payment => payment.status === 'Refunded')
+      .reduce((sum, payment) => sum + (Number(payment.refund_amount) || 0), 0);
+    const refund_pending_amount = payments.filter(payment => payment.status === 'Refund Pending')
+      .reduce((sum, payment) => sum + (Number(payment.refund_amount) || Number(payment.amount) || 0), 0);
+    const total_spent = Math.max(0, Math.round((grossCaptured - completedRefunds) * 100) / 100);
     return {
       total_bookings: bookings.length,
       active_rentals: bookings.filter(b => b.status === 'In Progress').length,
       pending_bookings: bookings.filter(b => b.status === 'Pending').length,
-      completed_rentals: bookings.filter(b => b.status === 'Completed').length,
-      total_spent
+      completed_rentals: bookings.filter(b => b.status === 'Completed' || b.status === 'Closed').length,
+      total_spent,
+      refund_pending_amount
     };
   }
 
   if (cleanEndpoint === '/api/dashboard/owner/' && method === 'GET') {
     const listings = db.equipment.filter(e => e.owner === currentUser?.id);
     const bookings = db.bookings.filter(b => b.equipment_details?.owner === currentUser?.id);
-    const total_earnings = bookings.filter(b => b.status === 'Completed').reduce((sum, b) => sum + parseFloat(b.total_cost), 0.0);
+    const payments = db.payment_transactions.filter(payment => bookings.some(booking => booking.id === payment.booking) &&
+      ['Captured', 'Refund Pending', 'Refunded'].includes(payment.status) && payment.error_code !== 'DUPLICATE_CAPTURE');
+    const grossCaptured = payments.reduce((sum, payment) => sum + (Number(payment.amount) || 0), 0);
+    const completedRefunds = payments.filter(payment => payment.status === 'Refunded')
+      .reduce((sum, payment) => sum + (Number(payment.refund_amount) || 0), 0);
+    const refund_pending_amount = payments.filter(payment => payment.status === 'Refund Pending')
+      .reduce((sum, payment) => sum + (Number(payment.refund_amount) || Number(payment.amount) || 0), 0);
     return {
       total_listings: listings.length,
       active_rentals: bookings.filter(b => b.status === 'In Progress').length,
       pending_bookings: bookings.filter(b => b.status === 'Pending').length,
-      completed_rentals: bookings.filter(b => b.status === 'Completed').length,
-      total_earnings
+      completed_rentals: bookings.filter(b => b.status === 'Completed' || b.status === 'Closed').length,
+      total_earnings: 0,
+      settled_earnings: 0,
+      captured_payment_volume: Math.max(0, Math.round((grossCaptured - completedRefunds) * 100) / 100),
+      refund_pending_amount,
+      payout_integration_available: false
     };
   }
 
   if (cleanEndpoint === '/api/dashboard/admin/' && method === 'GET') {
     const total_listings = db.equipment.length;
-    const utilized_bookings = new Set(db.bookings.filter(b => ['In Progress', 'Completed'].includes(b.status)).map(b => b.equipment)).size;
+    const utilized_bookings = new Set(db.bookings.filter(b => ['In Progress', 'Completed', 'Closed'].includes(b.status)).map(b => b.equipment)).size;
     const utilization_rate = total_listings > 0 ? Math.round((utilized_bookings / total_listings * 100) * 10) / 10 : 0.0;
-    const total_revenue = db.bookings.filter(b => b.status === 'Completed').reduce((sum, b) => sum + parseFloat(b.total_cost), 0.0);
+    const validPayments = db.payment_transactions.filter(payment =>
+      ['Captured', 'Refund Pending', 'Refunded'].includes(payment.status) && payment.error_code !== 'DUPLICATE_CAPTURE');
+    const grossCaptured = validPayments.reduce((sum, payment) => sum + (Number(payment.amount) || 0), 0);
+    const completedRefunds = validPayments.filter(payment => payment.status === 'Refunded')
+      .reduce((sum, payment) => sum + (Number(payment.refund_amount) || 0), 0);
+    const refund_pending_amount = validPayments.filter(payment => payment.status === 'Refund Pending')
+      .reduce((sum, payment) => sum + (Number(payment.refund_amount) || Number(payment.amount) || 0), 0);
+    const captured_payment_volume = Math.max(0, Math.round((grossCaptured - completedRefunds) * 100) / 100);
     return {
       total_farmers: db.users.filter(u => u.role === 'Farmer').length,
       total_owners: db.users.filter(u => u.role === 'Owner').length,
+      total_operators: db.users.filter(u => u.role === 'Operator').length,
       total_equipment: total_listings,
       active_rentals: db.bookings.filter(b => b.status === 'In Progress').length,
-      completed_rentals: db.bookings.filter(b => b.status === 'Completed').length,
-      total_revenue,
+      completed_rentals: db.bookings.filter(b => b.status === 'Completed' || b.status === 'Closed').length,
+      total_revenue: 0,
+      platform_revenue_available: false,
+      captured_payment_volume,
+      refund_pending_amount,
+      escrow_held: 0,
+      payout_integration_available: false,
       equipment_utilization_rate: utilization_rate,
       pending_verifications: db.equipment.filter(e => e.approval_status === 'Pending').length,
       open_tickets: db.tickets.filter(t => t.status === 'Open').length
@@ -1995,45 +2495,16 @@ const mockApiRouter = async (endpoint, options = {}) => {
     }
   }
 
-  // 22. AI Computer Vision Damage Detection
+  // 22. Damage evidence endpoint is participant-scoped and explicitly not implemented.
   if (cleanEndpoint.startsWith('/api/bookings/') && cleanEndpoint.endsWith('/damage/') && method === 'POST') {
     const id = parseInt(cleanEndpoint.split('/')[3]);
-    const booking = db.bookings.find(b => b.id === id);
-    if (!booking) throw new Error("Booking not found.");
-    
-    const before_image = body.before_rental_image;
-    const after_image = body.after_rental_image;
-    
-    // Simulate computer vision comparison
-    let severity = "None";
-    if (after_image.toLowerCase().includes("damage") || after_image.toLowerCase().includes("broken")) {
-      severity = "Severe";
-    } else if (after_image.toLowerCase().includes("dent") || after_image.toLowerCase().includes("bend")) {
-      severity = "Medium";
-    } else if (after_image.toLowerCase().includes("scratch") || after_image.toLowerCase().includes("dusty")) {
-      severity = "Light";
-    }
-    
-    booking.before_rental_image = before_image;
-    booking.after_rental_image = after_image;
-    booking.damage_severity = severity;
-    
-    let dispute_report = "AgriRent AI CV Audit verified: No structural discrepancies detected between before and after rental states.";
-    if (severity !== "None") {
-      dispute_report = `AgriRent AI CV Audit detected discrepancies in machine frame. Severity: ${severity}. Alternator / guard shield dented. Estimated penalty amount: ₹2500.`;
-      booking.damage_dispute_report = dispute_report;
-    } else {
-      booking.damage_dispute_report = dispute_report;
-    }
-    
-    saveMockDB(db);
-    return {
-      booking_id: booking.id,
-      damage_severity: severity,
-      damage_report: dispute_report,
-      repair_cost_estimate: severity !== "None" ? 2500.00 : 0.0,
-      dispute_status: severity !== "None" ? "Raised" : "None"
-    };
+    const booking = db.bookings.find(item => Number(item.id) === id);
+    if (!booking) throw new Error('Booking not found.');
+    const isParticipant = currentUser?.role === 'Admin' ||
+      (currentUser?.role === 'Farmer' && Number(booking.farmer) === Number(currentUser.id)) ||
+      (currentUser?.role === 'Owner' && Number(booking.equipment_details?.owner) === Number(currentUser.id));
+    if (!isParticipant) throw new Error('Only a booking participant or an Admin can access damage evidence.');
+    throw new Error('Automated image-based damage assessment is not implemented. No images were validated, no assessment was saved, and no repair cost or insurance claim was calculated.');
   }
 
   // Ensure mock db arrays exist
@@ -2089,54 +2560,74 @@ const mockApiRouter = async (endpoint, options = {}) => {
     return profile;
   }
 
-  // Operator Availability and Online toggle
+  // Operator availability requires a fresh, explicitly supplied location when going online.
   if (cleanEndpoint === '/api/operator/availability/' && (method === 'PATCH' || method === 'POST')) {
-    let profile = db.operator_profiles.find(p => p.user_id === (currentUser?.id || 4));
-    if (profile) {
-      if (body.is_online !== undefined) {
-        profile.is_online = body.is_online;
-        if (body.is_online) {
-          profile.is_available = true;
-          if (profile.current_work_status === 'Offline') profile.current_work_status = 'Available';
-        } else {
-          profile.is_available = false;
-          profile.current_work_status = 'Offline';
-        }
-      }
-      if (body.is_available !== undefined) {
-        profile.is_available = body.is_available;
-        profile.current_work_status = body.is_available ? 'Available' : 'Offline';
-      }
-      if (body.current_work_status) profile.current_work_status = body.current_work_status;
-      if (body.current_latitude && body.current_longitude) {
-        profile.current_latitude = parseFloat(body.current_latitude);
-        profile.current_longitude = parseFloat(body.current_longitude);
-      }
-      profile.last_seen_at = new Date().toISOString();
-      saveMockDB(db);
-      return profile;
+    if (currentUser?.role !== 'Operator') throw new Error('Only Operator accounts can change operator availability.');
+    const profile = db.operator_profiles.find(item => item.user_id === currentUser.id);
+    if (!profile) throw new Error('Operator profile not found.');
+    const goingOnline = body.is_online === undefined ? null : parseMockBoolean(body.is_online, 'is_online');
+    const hasLatitude = body.current_latitude !== undefined && body.current_latitude !== null && String(body.current_latitude).trim() !== '';
+    const hasLongitude = body.current_longitude !== undefined && body.current_longitude !== null && String(body.current_longitude).trim() !== '';
+    const coordinatesSupplied = hasLatitude || hasLongitude;
+    if (goingOnline === true && (!hasLatitude || !hasLongitude)) {
+      throw new Error('A fresh latitude and longitude are required when going online.');
     }
-    throw new Error("Operator profile not found.");
+    if (coordinatesSupplied) {
+      if (!hasLatitude || !hasLongitude) throw new Error('Both current_latitude and current_longitude are required.');
+      profile.current_latitude = finiteNumber(body.current_latitude, 'current_latitude', -90, 90);
+      profile.current_longitude = finiteNumber(body.current_longitude, 'current_longitude', -180, 180);
+    }
+    if (goingOnline !== null) {
+      profile.is_online = goingOnline;
+      if (goingOnline) {
+        profile.is_available = true;
+        if (profile.current_work_status === 'Offline') profile.current_work_status = 'Available';
+      } else {
+        profile.is_available = false;
+        profile.current_work_status = 'Offline';
+      }
+    }
+    if (body.is_available !== undefined) {
+      profile.is_available = parseMockBoolean(body.is_available, 'is_available');
+      profile.current_work_status = profile.is_available ? 'Available' : 'Offline';
+    }
+    if (body.current_work_status) profile.current_work_status = body.current_work_status;
+    profile.last_seen_at = new Date().toISOString();
+    saveMockDB(db);
+    return profile;
   }
 
-  // Nearby online operators list
+  // Nearby operator discovery mirrors the backend's role, location, and privacy rules.
   if (cleanEndpoint === '/api/operator/nearby/' && method === 'GET') {
-    return (db.operator_profiles || []).filter(p => p.is_online).map(p => ({
-      id: p.id,
-      user_id: p.user_id,
-      name: p.full_name || p.username,
-      phone: p.phone,
-      rating: p.reliability_score || 4.9,
-      latitude: p.current_latitude,
-      longitude: p.current_longitude,
-      is_online: p.is_online,
-      is_available: p.is_available,
-      work_status: p.current_work_status,
-      distance_km: 4.8,
-      service_radius_km: p.service_radius_km,
-      supported_machinery: p.supported_machinery,
-      hourly_rate: p.hourly_compensation_rate
-    }));
+    if (!['Farmer', 'Owner', 'Admin'].includes(currentUser?.role)) {
+      throw new Error('Only Farmers, Owners, or Admins can search operators.');
+    }
+    const lat = Number(queryParams.latitude);
+    const lng = Number(queryParams.longitude);
+    const radius = Number(queryParams.radius === undefined ? 50 : queryParams.radius);
+    if (queryParams.latitude === undefined || queryParams.longitude === undefined ||
+        !Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180 ||
+        !Number.isFinite(radius) || radius < 0 || radius > 500) {
+      throw new Error('Valid latitude, longitude, and radius are required; no default location is assumed.');
+    }
+    const category = String(queryParams.category || '');
+    return (db.operator_profiles || [])
+      .filter(profile => profile.verification_status === 'Verified' && profile.is_online && profile.is_available)
+      .map(profile => ({ profile, distance: distanceKm(lat, lng, profile.current_latitude, profile.current_longitude) }))
+      .filter(({ profile, distance }) => distance <= Math.min(radius, Number(profile.service_radius_km || 0)) &&
+        (!category || (profile.supported_machinery || []).includes(category)))
+      .sort((left, right) => left.distance - right.distance)
+      .map(({ profile, distance }) => ({
+        id: profile.id,
+        name: profile.full_name || profile.username,
+        rating: profile.reliability_score || 0,
+        is_online: Boolean(profile.is_online),
+        is_available: Boolean(profile.is_available),
+        work_status: profile.current_work_status || 'Available',
+        distance_km: Math.round(distance * 10) / 10,
+        supported_machinery: profile.supported_machinery || [],
+        experience_years: profile.experience_years || 0
+      }));
   }
 
   // Machine Owner request operator for booking
@@ -2214,8 +2705,7 @@ const mockApiRouter = async (endpoint, options = {}) => {
     const completedJobs = allJobs.filter(j => j.status === 'COMPLETED');
     const historyJobs = allJobs.filter(j => ['COMPLETED', 'REJECTED', 'CANCELLED'].includes(j.status));
 
-    const totalEarnings = completedJobs.reduce((acc, curr) => acc + (parseFloat(curr.compensation_amount) || 0), 0);
-    const pendingEarnings = activeJobs.reduce((acc, curr) => acc + (parseFloat(curr.compensation_amount) || 0), 0);
+    const completedCompensationPending = completedJobs.reduce((acc, curr) => acc + (parseFloat(curr.compensation_amount) || 0), 0);
 
     const userNotifs = (db.notifications || []).filter(n => n.user === (currentUser?.id || 4));
 
@@ -2226,8 +2716,11 @@ const mockApiRouter = async (endpoint, options = {}) => {
         active_jobs_count: activeJobs.length,
         upcoming_jobs_count: upcomingJobs.length,
         pending_requests_count: newRequests.length,
-        total_earnings: totalEarnings > 0 ? totalEarnings : 3920.00,
-        pending_earnings: pendingEarnings,
+        total_earnings: 0,
+        settled_earnings: 0,
+        completed_compensation_pending_settlement: completedCompensationPending,
+        pending_earnings: completedCompensationPending,
+        payout_integration_available: false,
         acceptance_rate: 96.5,
         completion_rate: 100.0,
         total_hours_worked: 78.0,
@@ -2253,7 +2746,6 @@ const mockApiRouter = async (endpoint, options = {}) => {
           owner_name: "owner",
           pickup_address: "Annur, Coimbatore",
           distance_km: 7.2,
-          estimated_payout: 650.00,
           start_date: new Date(Date.now() + 86400000).toISOString(),
           end_date: new Date(Date.now() + 172800000).toISOString()
         }
@@ -2350,7 +2842,7 @@ const mockApiRouter = async (endpoint, options = {}) => {
       const booking = db.bookings.find(b => b.id === (job.booking || job.booking_id));
       if (booking) {
         booking.status = 'Completed';
-        booking.escrow_status = 'Released';
+        booking.escrow_status = 'N/A';
       }
     }
 
@@ -2454,7 +2946,7 @@ const mockApiRouter = async (endpoint, options = {}) => {
     const booking = db.bookings.find(b => b.id === parseInt(body.booking_id));
     if (!booking) throw new Error("Booking not found.");
 
-    const orderId = `order_test_${Math.random().toString(36).substring(2, 12)}`;
+    const orderId = `order_mock_${Math.random().toString(36).substring(2, 12)}`;
     booking.razorpay_order_id = orderId;
 
     const tx = {
@@ -2467,6 +2959,7 @@ const mockApiRouter = async (endpoint, options = {}) => {
       amount: parseFloat(booking.total_cost),
       currency: 'INR',
       status: 'Pending',
+      provider: 'Mock',
       created_at: new Date().toISOString()
     };
     db.payment_transactions.push(tx);
@@ -2474,6 +2967,8 @@ const mockApiRouter = async (endpoint, options = {}) => {
 
     return {
       order_id: orderId,
+      provider: 'Mock',
+      demo_only: true,
       amount: Math.round(parseFloat(booking.total_cost) * 100),
       amount_in_rupees: parseFloat(booking.total_cost),
       currency: "INR",
@@ -2493,15 +2988,17 @@ const mockApiRouter = async (endpoint, options = {}) => {
     const booking = db.bookings.find(b => b.id === parseInt(body.booking_id) || b.razorpay_order_id === body.razorpay_order_id);
     if (!booking) throw new Error("Booking not found.");
 
-    booking.payment_status = 'Captured';
+    booking.payment_status = 'Simulated';
     booking.razorpay_payment_id = body.razorpay_payment_id || `mock_pay_${Math.random().toString(36).substring(2, 12)}`;
-    booking.paid_at = new Date().toISOString();
-    booking.escrow_status = 'Held';
+    booking.paid_at = null;
+    booking.escrow_status = 'N/A';
 
     let tx = db.payment_transactions.find(t => t.razorpay_order_id === body.razorpay_order_id);
     if (tx) {
-      tx.status = 'Captured';
+      tx.status = 'Simulated';
       tx.razorpay_payment_id = booking.razorpay_payment_id;
+      tx.provider = 'Mock';
+      tx.error_description = 'Local demo only; no payment-provider capture occurred.';
       tx.updated_at = new Date().toISOString();
     } else {
       tx = {
@@ -2514,7 +3011,9 @@ const mockApiRouter = async (endpoint, options = {}) => {
         razorpay_payment_id: booking.razorpay_payment_id,
         amount: parseFloat(booking.total_cost),
         currency: 'INR',
-        status: 'Captured',
+        status: 'Simulated',
+        provider: 'Mock',
+        error_description: 'Local demo only; no payment-provider capture occurred.',
         created_at: new Date().toISOString()
       };
       db.payment_transactions.push(tx);
@@ -2523,7 +3022,7 @@ const mockApiRouter = async (endpoint, options = {}) => {
     db.notifications.push({
       id: db.notifications.length + 1,
       user: currentUser?.id || 1,
-      content: `Payment of ₹${booking.total_cost} verified for Booking #${booking.id}. Razorpay ID: ${booking.razorpay_payment_id}.`,
+      content: `Local demo payment simulation recorded for Booking #${booking.id}. No Razorpay charge was made.`,
       is_read: false,
       created_at: new Date().toISOString()
     });
@@ -2531,7 +3030,8 @@ const mockApiRouter = async (endpoint, options = {}) => {
     saveMockDB(db);
     return {
       status: "success",
-      message: "Payment verified and recorded successfully.",
+      message: "Demo simulation recorded locally; no Razorpay charge was made.",
+      demo_only: true,
       booking,
       transaction: tx
     };
@@ -2558,31 +3058,9 @@ const mockApiRouter = async (endpoint, options = {}) => {
     }
   }
 
-  // 26. Razorpay Refund Request Mock
+  // 26. Refunds are never simulated as provider actions in browser-local mode.
   if (cleanEndpoint.startsWith('/api/payments/refund/') && method === 'POST') {
-    const bId = parseInt(cleanEndpoint.split('/')[4]);
-    const booking = db.bookings.find(b => b.id === bId);
-    if (!booking) throw new Error("Booking not found.");
-
-    booking.payment_status = 'Refunded';
-    booking.escrow_status = 'Refunded';
-    booking.status = 'Rejected';
-
-    const refundId = `rfnd_mock_${Math.random().toString(36).substring(2, 12)}`;
-    const tx = db.payment_transactions.find(t => t.booking === bId);
-    if (tx) {
-      tx.status = 'Refunded';
-      tx.refund_id = refundId;
-      tx.refund_amount = parseFloat(booking.total_cost);
-    }
-
-    saveMockDB(db);
-    return {
-      status: "success",
-      message: "Refund processed successfully.",
-      refund_id: refundId,
-      refund_amount: parseFloat(booking.total_cost)
-    };
+    throw new Error('Refund requests require the configured Django/Razorpay backend; browser-local demo mode cannot issue or confirm refunds.');
   }
 
 
@@ -2629,50 +3107,32 @@ const mockApiRouter = async (endpoint, options = {}) => {
 
   // 28. Validate Cart Booking Mock Handler
   if (cleanEndpoint === '/api/cart/validate/' && method === 'POST') {
+    if (!['Farmer', 'Admin'].includes(currentUser?.role)) throw new Error('Only Farmers can validate booking carts.');
     const items = body.items || (body.equipment_id ? [body] : []);
-    const unavailableItem = items.find(item => {
-      const equipment = (db.equipment || []).find(e => e.id === (item.equipment_id || item.equipment));
-      return !equipment || equipment.approval_status !== 'Approved';
-    });
-    if (unavailableItem) throw new Error('Equipment not found or not approved.');
-    let totalCart = 0;
-    const validated = items.map(item => {
-      const eq = (db.equipment || []).find(e => e.id === (item.equipment_id || item.equipment)) || {};
-      const hourly = parseFloat(eq.rental_price_per_hour || item.hourly_rate || 1200);
-      const daily = hourly * 8;
-      const isDaily = item.rental_type === 'daily';
-      const dur = parseFloat(item.duration || 4);
-      const rentalBase = isDaily ? (daily * dur) : (hourly * dur);
-      const opCharge = item.requires_operator ? (350 * Math.max(1, Math.ceil(dur / (isDaily ? 1 : 8)))) : 0;
-      const delCharge = item.delivery_option === 'Delivery' ? (item.delivery_charge || 500) : 0;
-      const insCharge = item.insurance_opt_in ? (150 * Math.max(1, Math.ceil(dur / (isDaily ? 1 : 24)))) : 0;
-      const gst = Math.round((rentalBase + opCharge + delCharge + insCharge) * 0.05);
-      const itemTot = rentalBase + opCharge + delCharge + insCharge + gst;
-      totalCart += itemTot;
+    if (!Array.isArray(items) || !items.length) throw new Error('items must contain at least one booking request.');
+    if (items.length > 10) throw new Error('A booking cart can contain at most 10 items.');
 
-      return {
-        ...item,
-        equipment_title: eq.title || item.equipment_title,
-        equipment_category: eq.category || item.equipment_category,
-        rental_base_amount: rentalBase,
-        operator_charge: opCharge,
-        delivery_charge: delCharge,
-        insurance_charge: insCharge,
-        gst_tax: gst,
-        item_total: itemTot,
-        is_available: true
-      };
+    let totalCart = 0;
+    let hasUnavailableItems = false;
+    const validated = items.map(item => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Each cart item must be an object.');
+      const quoteRequest = { ...body, ...item };
+      delete quoteRequest.items;
+      const quote = createMockQuote(quoteRequest);
+      const validatedItem = buildValidatedCartItem(quote, quoteRequest);
+      if (!quote.is_available) hasUnavailableItems = true;
+      totalCart += Number(quote.pricing_breakdown.estimated_total);
+      return validatedItem;
     });
 
     return {
-      valid: true,
+      valid: !hasUnavailableItems,
       items: validated,
-      total_cart_amount: totalCart,
-      currency: "INR",
-      has_conflicts: false
+      total_cart_amount: roundMoney(totalCart),
+      currency: 'INR',
+      has_conflicts: hasUnavailableItems
     };
   }
-
 
   // 29. Equipment Availability Check Mock Handler
   if (cleanEndpoint === '/api/equipment/availability/' && method === 'POST') {
@@ -2726,57 +3186,9 @@ const mockApiRouter = async (endpoint, options = {}) => {
     };
   }
 
-  // 30. Pricing Quote Mock Handler
+  // 30. Persist a Farmer-owned authoritative pricing quote in mock mode.
   if (cleanEndpoint === '/api/pricing/quote/' && method === 'POST') {
-    const eqId = parseInt(body.equipment_id || body.equipment);
-    const equip = (db.equipment || []).find(e => e.id === eqId);
-    if (!equip || equip.approval_status !== 'Approved') throw new Error('Equipment not found or not approved.');
-
-    const hourlyRate = parseFloat(equip.rental_price_per_hour || 1200);
-    const dailyRate = hourlyRate * 8;
-    const isDaily = body.rental_type === 'daily';
-    const duration = parseFloat(body.duration || 4);
-    const rawBase = isDaily ? (dailyRate * duration) : (hourlyRate * duration);
-    const opCharge = body.requires_operator ? (350 * Math.max(1, Math.ceil(duration / (isDaily ? 1 : 8)))) : 0;
-    const transportCharge = body.delivery_option === 'Delivery' ? 500 : 0;
-    const insCharge = body.insurance_opt_in ? (150 * (isDaily ? duration : Math.max(1, Math.ceil(duration / 24)))) : 0;
-    const subtotal = rawBase + opCharge + transportCharge + insCharge;
-    const taxes = Math.round(subtotal * 0.05);
-    const estimatedTotal = subtotal + taxes;
-
-    return {
-      quote_id: 'qte_' + Math.random().toString(36).substring(2, 10),
-      quote_expires_at: new Date(Date.now() + 15 * 60000).toISOString(),
-      equipment_id: equip.id,
-      equipment_title: equip.title,
-      equipment_category: equip.category,
-      equipment_image: equip.image_url,
-      owner_id: equip.owner,
-      owner_name: 'Equipment Owner',
-      distance_km: 12.5,
-      start_date: body.start_date,
-      end_date: body.end_date,
-      pricing_breakdown: {
-        unit_base_rate: isDaily ? dailyRate : hourlyRate,
-        rate_unit: isDaily ? 'day' : 'hour',
-        billed_units: duration,
-        raw_base_rental: rawBase,
-        season_name: 'Kharif Harvest & Rabi Sowing',
-        seasonal_factor: 1.0,
-        demand_factor: 1.0,
-        combined_multiplier: 1.0,
-        adjusted_rental: rawBase,
-        operator_charges: opCharge,
-        transport_charges: transportCharge,
-        insurance_charges: insCharge,
-        total_discounts: 0,
-        gst_tax_rate_pct: 5,
-        taxes_amount: taxes,
-        estimated_total: estimatedTotal
-      },
-      is_available: equip.is_available !== false,
-      has_conflict: false
-    };
+    return createMockQuote(body);
   }
   throw new Error(`Endpoint mock handler not found for: ${method} ${endpoint}`);
 };

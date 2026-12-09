@@ -10,6 +10,15 @@ import BookingReviewModal from '../components/BookingReviewModal';
 import OperatorRouteMap from '../components/OperatorRouteMap';
 import VoiceBookingModal from '../components/VoiceBookingModal';
 
+const isLocalMockMode = (token) => {
+  if (String(token || '').startsWith('mock-')) return true;
+  try {
+    return localStorage.getItem('agrirent_use_mock_mode') === 'true';
+  } catch {
+    return false;
+  }
+};
+
 const getFallbackImage = (category) => {
   const cat = String(category || '').trim().toUpperCase();
   const images = {
@@ -86,9 +95,13 @@ export default function FarmerDashboard() {
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [usageHours, setUsageHours] = useState('8');
+  const [bookingAcreage, setBookingAcreage] = useState(2);
+  const [bookingOperation, setBookingOperation] = useState('Land Preparation');
+  const [bookingQuoteState, setBookingQuoteState] = useState({ requestKey: '', data: null, error: '' });
+  const [bookingQuoteLoading, setBookingQuoteLoading] = useState(false);
+  const [acceptedBookingQuoteId, setAcceptedBookingQuoteId] = useState('');
   const [deliveryOption, setDeliveryOption] = useState('Pickup'); // 'Pickup' or 'Delivery'
   const [microRentalShared, setMicroRentalShared] = useState(false);
-  const [cooperativeGroup, setCooperativeGroup] = useState('Saravanampatti Farmers Cooperative');
   const [insuranceOptIn, setInsuranceOptIn] = useState(false);
   const [requiresOperator, setRequiresOperator] = useState(false);
   const [paymentsList, setPaymentsList] = useState([]);
@@ -102,17 +115,23 @@ export default function FarmerDashboard() {
     'farmer_ramesh': { latitude: 18.5808, longitude: 73.9787, address: "Ramesh Jadhav Farm, Bakori Road, Wagholi, Pune (18.0 Acres, Sugarcane/Bajra)" }
   };
 
-  // GPS & Nearby Machinery State
+  // Use profile coordinates when available; demo presets are restricted to local mock sessions.
+  const localMockMode = isLocalMockMode(token);
   const [farmerLocation, setFarmerLocation] = useState(() => {
-    if (user && user.username && PUNE_FARM_PRESETS[user.username]) {
-      return PUNE_FARM_PRESETS[user.username];
-    }
+    const demoLocation = localMockMode && user?.username ? PUNE_FARM_PRESETS[user.username] : null;
+    if (demoLocation) return demoLocation;
     return {
-      latitude: 18.5912,
-      longitude: 73.7389,
-      address: "Hinjawadi Agri Cluster, Pune, Maharashtra"
+      latitude: user?.farm_latitude ?? '',
+      longitude: user?.farm_longitude ?? '',
+      address: user?.farm_address ?? ''
     };
   });
+  const farmerLatitude = Number(farmerLocation?.latitude);
+  const farmerLongitude = Number(farmerLocation?.longitude);
+  const hasFarmCoordinates = farmerLocation?.latitude !== null && farmerLocation?.latitude !== undefined &&
+    String(farmerLocation.latitude).trim() !== '' && farmerLocation?.longitude !== null && farmerLocation?.longitude !== undefined &&
+    String(farmerLocation.longitude).trim() !== '' && Number.isFinite(farmerLatitude) && farmerLatitude >= -90 && farmerLatitude <= 90 &&
+    Number.isFinite(farmerLongitude) && farmerLongitude >= -180 && farmerLongitude <= 180;
   const [gpsLoading, setGpsLoading] = useState(false);
   const [gpsError, setGpsError] = useState(null);
   const [searchRadiusKm, setSearchRadiusKm] = useState(25);
@@ -142,7 +161,7 @@ export default function FarmerDashboard() {
   // Booking Confirmation Receipt Modal
   const [receiptData, setReceiptData] = useState(null);
 
-  // Blockchain Audit trail modal view
+  // Booking record summary modal
   const [showLedgerBooking, setShowLedgerBooking] = useState(null);
 
   // Live Operator GPS Mission Tracking Modal
@@ -307,28 +326,38 @@ export default function FarmerDashboard() {
       (pos) => {
         const lat = parseFloat(pos.coords.latitude.toFixed(6));
         const lng = parseFloat(pos.coords.longitude.toFixed(6));
-        setFarmerLocation({
+        setFarmerLocation(prev => ({
+          ...prev,
           latitude: lat,
           longitude: lng,
-          address: `GPS Pin: ${lat}, ${lng}`
-        });
+          address: ''
+        }));
         setGpsLoading(false);
       },
       (err) => {
         setGpsLoading(false);
-        setGpsError("Location permission denied or unavailable. Using manual farm service location.");
+        setGpsError("Location permission was denied or unavailable. Enter farm coordinates manually or click the map to set a service point.");
       },
       { enableHighAccuracy: true, timeout: 8000 }
     );
   };
 
-  // Fetch Nearby Equipment from backend
+  // Fetch nearby inventory only after the Farmer has explicitly supplied a valid location.
   const fetchNearbyEquipment = async (loc = farmerLocation, radius = searchRadiusKm, cat = categoryFilter, maxP = maxPriceFilter, avail = availabilityFilter, sort = sortByFilter) => {
+    const lat = Number(loc?.latitude);
+    const lng = Number(loc?.longitude);
+    if (loc?.latitude === null || loc?.latitude === undefined || String(loc.latitude).trim() === '' ||
+        loc?.longitude === null || loc?.longitude === undefined || String(loc.longitude).trim() === '' ||
+        !Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+      setNearbyListings([]);
+      setNearbyLoading(false);
+      return;
+    }
     setNearbyLoading(true);
     try {
       const params = new URLSearchParams({
-        lat: loc.latitude,
-        lng: loc.longitude,
+        lat: String(lat),
+        lng: String(lng),
         radius: radius,
         category: cat || '',
         max_price: maxP || '',
@@ -350,15 +379,6 @@ export default function FarmerDashboard() {
   useEffect(() => {
     fetchNearbyEquipment(farmerLocation, searchRadiusKm, categoryFilter, maxPriceFilter, availabilityFilter, sortByFilter);
   }, [farmerLocation.latitude, farmerLocation.longitude, searchRadiusKm, categoryFilter, maxPriceFilter, availabilityFilter, sortByFilter]);
-
-  // Initial GPS prompt & profile-based location setup
-  useEffect(() => {
-    if (user && user.username && PUNE_FARM_PRESETS[user.username]) {
-      setFarmerLocation(PUNE_FARM_PRESETS[user.username]);
-    } else {
-      requestBrowserGps();
-    }
-  }, [user?.username]);
 
   // Cart operations
   const handleAddToCart = (item) => {
@@ -399,6 +419,7 @@ export default function FarmerDashboard() {
         body: JSON.stringify({
           farmer_lat: farmerLocation.latitude,
           farmer_lng: farmerLocation.longitude,
+          farm_address: farmerLocation.address || '',
           items: cartItems
         })
       });
@@ -432,6 +453,7 @@ export default function FarmerDashboard() {
         body: JSON.stringify({
           farmer_lat: farmerLocation.latitude,
           farmer_lng: farmerLocation.longitude,
+          farm_address: farmerLocation.address || '',
           items: cartItems
         })
       });
@@ -439,35 +461,65 @@ export default function FarmerDashboard() {
       if (!valRes.valid) {
         alert("Some items have conflicting reservations or updated pricing. Please review your cart before confirming.");
         if (valRes.items) {
-          setCartItems(valRes.items);
+          setCartItems(valRes.items.map((item, index) => ({
+            ...cartItems[index],
+            ...item,
+            conflict_warning: item.conflict_warning
+          })));
         }
         setValidatingCart(false);
         return;
       }
 
-      // Create confirmed bookings for each item in the cart with locked quote price
-      for (const item of cartItems) {
-        await apiFetch('/api/bookings/', {
-          method: 'POST',
-          body: JSON.stringify({
-            equipment: item.equipment_id,
-            start_date: item.start_date,
-            end_date: item.end_date,
-            rental_type: item.rental_type || 'hourly',
-            duration: item.duration || 4.0,
-            acreage: item.acreage || 2.0,
-            farming_operation: item.farming_operation || 'Land Preparation',
-            delivery_option: item.delivery_option || 'Pickup',
-            requires_operator: !!item.requires_operator,
-            insurance_opt_in: !!item.insurance_opt_in,
-            farmer_lat: farmerLocation.latitude,
-            farmer_lng: farmerLocation.longitude,
-            agreed_price: item.item_total || item.estimated_cost,
-            quote_id: item.quote_id,
-            notes: `Operation: ${item.farming_operation || 'Fieldwork'}, Acreage: ${item.acreage || 2} acres`
-          })
-        });
+      // A revalidation can change the server price. Require explicit Farmer consent
+      // before accepting any fresh quote whose total differs from the reviewed cart.
+      const changedPrices = valRes.items
+        .map((item, index) => ({
+          item,
+          previous: Number(cartItems[index]?.item_total ?? cartItems[index]?.estimated_cost ?? 0),
+          next: Number(item.item_total ?? 0)
+        }))
+        .filter(({ previous, next }) => Math.round(previous * 100) !== Math.round(next * 100));
+      if (changedPrices.length) {
+        setCartItems(valRes.items.map((item, index) => ({
+          ...cartItems[index],
+          ...item,
+          conflict_warning: item.conflict_warning
+        })));
+        const changeSummary = changedPrices.map(({ item, previous, next }) =>
+          `${item.equipment_title || 'Equipment'}: ₹${previous.toFixed(2)} → ₹${next.toFixed(2)}`
+        ).join('\n');
+        const accepted = window.confirm(
+          `The server recalculated the following item totals. Accept these prices and submit the whole cart?\n\n${changeSummary}`
+        );
+        if (!accepted) return;
       }
+
+      // Revalidated items carry fresh server-owned quote IDs. Create the whole cart
+      // atomically so a conflict cannot leave only part of the Farmer's cart booked.
+      const batchItems = valRes.items.map(item => ({
+        quote_id: item.quote_id,
+        equipment: item.equipment_id,
+        start_date: item.start_date,
+        end_date: item.end_date,
+        rental_type: item.rental_type || 'hourly',
+        duration: item.duration,
+        acreage: item.acreage || 2.0,
+        farming_operation: item.farming_operation || 'Land Preparation',
+        delivery_option: item.delivery_option || 'Pickup',
+        requires_operator: item.requires_operator === true || item.requires_operator === 'true',
+        selected_operator_profile: item.selected_operator_profile || null,
+        insurance_opt_in: item.insurance_opt_in === true || item.insurance_opt_in === 'true',
+        micro_rental_shared: item.micro_rental_shared === true || item.micro_rental_shared === 'true',
+        farmer_lat: item.farmer_lat ?? item.latitude ?? farmerLocation.latitude,
+        farmer_lng: item.farmer_lng ?? item.longitude ?? farmerLocation.longitude,
+        farm_address: item.farm_address || farmerLocation.address || '',
+        notes: `Operation: ${item.farming_operation || 'Fieldwork'}, Acreage: ${item.acreage || 2} acres`
+      }));
+      await apiFetch('/api/bookings/batch/', {
+        method: 'POST',
+        body: JSON.stringify({ items: batchItems })
+      });
 
       alert("Equipment booking requests successfully submitted and price-locked! Redirecting to payment & tracking...");
       setCartItems([]);
@@ -522,13 +574,17 @@ export default function FarmerDashboard() {
       const bookingData = await apiFetch('/api/bookings/');
       setBookings(bookingData);
 
-      const wParams = new URLSearchParams({
-        lat: farmerLocation?.latitude || 18.5204,
-        lng: farmerLocation?.longitude || 73.8567,
-        location: farmerLocation?.address || 'Pune, Maharashtra'
-      });
-      const wData = await apiFetch(`/api/weather/?${wParams.toString()}`);
-      setWeatherData(wData);
+      if (hasFarmCoordinates) {
+        const wParams = new URLSearchParams({
+          lat: String(farmerLatitude),
+          lng: String(farmerLongitude),
+          location: farmerLocation?.address || ''
+        });
+        const wData = await apiFetch(`/api/weather/?${wParams.toString()}`);
+        setWeatherData(wData);
+      } else {
+        setWeatherData(null);
+      }
 
       const schemesData = await apiFetch('/api/govt-schemes/');
       setGovtSchemes(schemesData);
@@ -543,7 +599,7 @@ export default function FarmerDashboard() {
   const handleOpenLiveTracking = async (booking) => {
     const assignmentId = booking.latest_assignment?.id;
     if (!assignmentId) {
-      alert("No operator assignment created yet for this booking. Once accepted, live GPS tracking becomes available.");
+      alert("No operator assignment created yet for this booking. Once accepted, last-reported operator location may be available.");
       return;
     }
     setTrackingLoading(true);
@@ -551,35 +607,9 @@ export default function FarmerDashboard() {
       const trackData = await apiFetch(`/api/operator/jobs/${assignmentId}/tracking/`);
       setTrackingAssignment(trackData);
     } catch (e) {
-      console.warn("Failed to fetch live job tracking:", e);
-      // Fallback to local assignment representation if live tracking returns 403/offline
-      setTrackingAssignment({
-        assignment_id: assignmentId,
-        booking_id: booking.id,
-        status: booking.latest_assignment?.status || 'ASSIGNED',
-        machine_title: booking.equipment_details?.title || 'Agricultural Machinery',
-        operator: {
-          name: booking.latest_assignment?.operator_name || 'Assigned Operator',
-          phone: booking.latest_assignment?.operator_phone || '+919822011005',
-          rating: 4.8,
-          current_latitude: booking.latest_assignment?.current_operator_lat || 18.5204,
-          current_longitude: booking.latest_assignment?.current_operator_lng || 73.8567
-        },
-        pickup: {
-          address: booking.equipment_details?.address || 'Owner Machine Yard',
-          latitude: parseFloat(booking.equipment_details?.location_latitude || 18.5204),
-          longitude: parseFloat(booking.equipment_details?.location_longitude || 73.8567),
-          owner_name: booking.equipment_details?.owner_name || 'Owner'
-        },
-        destination: {
-          address: farmerLocation?.address || "Farmer's Field",
-          latitude: parseFloat(farmerLocation?.latitude || 18.5204),
-          longitude: parseFloat(farmerLocation?.longitude || 73.8567),
-          farmer_name: user?.username || 'Farmer'
-        },
-        estimated_arrival_minutes: booking.latest_assignment?.estimated_arrival_minutes || 25,
-        estimated_travel_distance_km: booking.latest_assignment?.estimated_travel_distance_km || 8.5
-      });
+      console.warn("Failed to fetch authorized live job tracking:", e);
+      setTrackingAssignment(null);
+      alert('Live tracking data is unavailable or you do not have access to it. No fallback route or location will be shown.');
     } finally {
       setTrackingLoading(false);
     }
@@ -605,15 +635,15 @@ export default function FarmerDashboard() {
     }
   }, [location.pathname]);
 
-  // Refresh weather advisory when farmer location pin changes dynamically
+  // Refresh location-specific advisory only for a valid Farmer-selected farm point.
   useEffect(() => {
-    if (!farmerLocation?.latitude) return;
+    if (!hasFarmCoordinates) return;
     const refreshDynamicWeather = async () => {
       try {
         const wParams = new URLSearchParams({
-          lat: farmerLocation.latitude,
-          lng: farmerLocation.longitude,
-          location: farmerLocation.address || 'Pune, Maharashtra'
+          lat: String(farmerLatitude),
+          lng: String(farmerLongitude),
+          location: farmerLocation.address || ''
         });
         const dynamicWData = await apiFetch(`/api/weather/?${wParams.toString()}`);
         setWeatherData(dynamicWData);
@@ -622,7 +652,7 @@ export default function FarmerDashboard() {
       }
     };
     refreshDynamicWeather();
-  }, [farmerLocation?.latitude, farmerLocation?.longitude, farmerLocation?.address]);
+  }, [farmerLocation?.latitude, farmerLocation?.longitude, farmerLocation?.address, hasFarmCoordinates, farmerLatitude, farmerLongitude, apiFetch]);
 
   useEffect(() => {
     loadDashboardData();
@@ -668,46 +698,121 @@ export default function FarmerDashboard() {
   };
 
   const bookingDays = calculateDays(startDate, endDate);
-  const dailyRate = bookingListing ? parseFloat(bookingListing.rental_price_per_hour) : 0;
-  const baseCost = bookingDays * dailyRate;
-  const deliveryCost = deliveryOption === 'Delivery' ? 500 : 0;
-  const totalCost = baseCost + deliveryCost;
+  const quoteStart = startDate ? new Date(`${startDate}T08:00:00`) : null;
+  const quoteEnd = endDate ? new Date(`${endDate}T08:00:00`) : null;
+  const quoteFarmerLat = Number(farmerLocation?.latitude);
+  const quoteFarmerLng = Number(farmerLocation?.longitude);
+  let bookingQuoteInputError = '';
+  if (bookingListing && startDate && endDate) {
+    if (bookingDays <= 0) {
+      bookingQuoteInputError = 'The end date must be at least one day after the start date.';
+    } else if (!hasFarmCoordinates || !Number.isFinite(quoteFarmerLat) || quoteFarmerLat < -90 || quoteFarmerLat > 90 ||
+        !Number.isFinite(quoteFarmerLng) || quoteFarmerLng < -180 || quoteFarmerLng > 180) {
+      bookingQuoteInputError = 'Set a valid farm location before requesting a booking quote.';
+    } else if ((deliveryOption === 'Delivery' || requiresOperator) && !String(farmerLocation?.address || '').trim()) {
+      bookingQuoteInputError = 'Add a farm address before requesting delivery or operator assistance.';
+    } else if (!Number.isFinite(Number(bookingAcreage)) || Number(bookingAcreage) <= 0 || Number(bookingAcreage) > 10000) {
+      bookingQuoteInputError = 'Farm acreage must be greater than zero and no more than 10,000 acres.';
+    } else if (!Number.isFinite(quoteStart?.getTime()) || !Number.isFinite(quoteEnd?.getTime()) || quoteEnd <= quoteStart) {
+      bookingQuoteInputError = 'Choose a valid start and end date.';
+    }
+  }
+  const bookingQuoteRequestBody = bookingListing && startDate && endDate && bookingDays > 0 && !bookingQuoteInputError
+    ? {
+        equipment_id: bookingListing.id,
+        start_date: quoteStart.toISOString(),
+        end_date: quoteEnd.toISOString(),
+        rental_type: 'daily',
+        duration: bookingDays,
+        acreage: Number(bookingAcreage),
+        farming_operation: bookingOperation,
+        requires_operator: requiresOperator,
+        delivery_option: deliveryOption,
+        insurance_opt_in: insuranceOptIn,
+        micro_rental_shared: microRentalShared,
+        farmer_lat: quoteFarmerLat,
+        farmer_lng: quoteFarmerLng,
+        farm_address: String(farmerLocation?.address || '').trim()
+      }
+    : null;
+  const bookingQuoteRequestKey = bookingQuoteRequestBody ? JSON.stringify(bookingQuoteRequestBody) : '';
+  const currentBookingQuoteState = bookingQuoteState.requestKey === bookingQuoteRequestKey ? bookingQuoteState : null;
+  const currentBookingQuote = currentBookingQuoteState?.data || null;
+  const currentBookingQuoteError = bookingQuoteInputError || currentBookingQuoteState?.error || '';
 
-  // Submit Booking Flow
+  const requestBookingQuote = async () => {
+    if (!bookingQuoteRequestBody || !bookingQuoteRequestKey) {
+      setBookingQuoteState({ requestKey: bookingQuoteRequestKey, data: null, error: bookingQuoteInputError || 'Choose a valid schedule and farm location before requesting a quote.' });
+      return null;
+    }
+    if (quoteStart.getTime() <= Date.now()) {
+      setBookingQuoteState({ requestKey: bookingQuoteRequestKey, data: null, error: 'The booking start date must be in the future.' });
+      return null;
+    }
+    setBookingQuoteLoading(true);
+    setAcceptedBookingQuoteId('');
+    try {
+      const quote = await apiFetch('/api/pricing/quote/', {
+        method: 'POST',
+        body: JSON.stringify(bookingQuoteRequestBody)
+      });
+      const error = quote?.is_available ? '' : (quote?.conflict_message || 'This equipment is unavailable for the selected dates.');
+      setBookingQuoteState({ requestKey: bookingQuoteRequestKey, data: quote, error });
+      return quote;
+    } catch (error) {
+      setBookingQuoteState({ requestKey: bookingQuoteRequestKey, data: null, error: error.message || 'The server could not validate this booking quote.' });
+      return null;
+    } finally {
+      setBookingQuoteLoading(false);
+    }
+  };
+
+  const closeBookingModal = () => {
+    setBookingListing(null);
+    setBookingQuoteState({ requestKey: '', data: null, error: '' });
+    setAcceptedBookingQuoteId('');
+  };
+
+  // Submit only the exact, current server quote after the Farmer accepts its total.
   const handleConfirmBooking = async (e) => {
     e.preventDefault();
-    if (bookingDays <= 0 || !bookingListing) return;
-    
-    // Conflict detection warning
-    const hasConflict = bookings.some(b => {
-      if (b.equipment !== bookingListing.id || b.status === 'Rejected' || b.status === 'Cancelled') return false;
-      const bStart = b.start_date.split('T')[0];
-      const bEnd = b.end_date.split('T')[0];
-      return (startDate >= bStart && startDate <= bEnd) || (endDate >= bStart && endDate <= bEnd);
-    });
-
-    if (hasConflict) {
-      alert("⚠️ Booking Conflict Detected: The selected machinery is already booked for these dates. Please refer to the Availability Calendar or select alternative dates.");
+    if (!bookingListing || bookingDays <= 0) return;
+    if (!currentBookingQuote?.quote_id || currentBookingQuoteState?.requestKey !== bookingQuoteRequestKey) {
+      await requestBookingQuote();
       return;
     }
+    if (!currentBookingQuote.is_available) return;
+    if (!currentBookingQuote.quote_expires_at || new Date(currentBookingQuote.quote_expires_at).getTime() <= Date.now()) {
+      await requestBookingQuote();
+      alert('The quote expired. A fresh quote was requested; review the updated total before continuing.');
+      return;
+    }
+    if (acceptedBookingQuoteId !== currentBookingQuote.quote_id) return;
 
     setBookingLoading(true);
     try {
       const data = await apiFetch('/api/bookings/', {
         method: 'POST',
         body: JSON.stringify({
-          equipment: bookingListing.id,
-          start_date: new Date(startDate).toISOString(),
-          end_date: new Date(endDate).toISOString(),
-          delivery_option: deliveryOption,
-          notes: `Usage hours/day: ${usageHours}. ${notes}`,
-          micro_rental_shared: microRentalShared,
-          insurance_opt_in: insuranceOptIn,
-          requires_operator: requiresOperator
+          quote_id: currentBookingQuote.quote_id,
+          equipment: currentBookingQuote.equipment_id,
+          start_date: currentBookingQuote.start_date,
+          end_date: currentBookingQuote.end_date,
+          rental_type: currentBookingQuote.rental_type,
+          duration: currentBookingQuote.duration,
+          acreage: currentBookingQuote.acreage,
+          farming_operation: currentBookingQuote.farming_operation,
+          delivery_option: bookingQuoteRequestBody.delivery_option,
+          notes: `Usage hours/day: ${usageHours}. ${notes}`.trim(),
+          micro_rental_shared: bookingQuoteRequestBody.micro_rental_shared,
+          insurance_opt_in: bookingQuoteRequestBody.insurance_opt_in,
+          requires_operator: bookingQuoteRequestBody.requires_operator,
+          farmer_lat: currentBookingQuote.farmer_location?.latitude ?? bookingQuoteRequestBody.farmer_lat,
+          farmer_lng: currentBookingQuote.farmer_location?.longitude ?? bookingQuoteRequestBody.farmer_lng,
+          farm_address: bookingQuoteRequestBody.farm_address
         })
       });
-      
-      // Save data for the receipt modal
+
       setReceiptData({
         bookingId: data.id,
         equipmentId: bookingListing.id,
@@ -721,12 +826,9 @@ export default function FarmerDashboard() {
         status: data.status,
         farmer: user?.username,
         micro_rental_shared: data.micro_rental_shared,
-        insurance_opt_in: data.insurance_opt_in,
-        blockchain_contract_hash: data.blockchain_contract_hash,
-        blockchain_ipfs_hash: data.blockchain_ipfs_hash
+        insurance_opt_in: data.insurance_opt_in
       });
 
-      // Update voice booking history if this booking came from a voice command
       if (notes.includes('[Voice Booking Input]')) {
         setVoiceBookingCount(prev => prev + 1);
         setVoiceHistory(prev => [
@@ -735,19 +837,22 @@ export default function FarmerDashboard() {
         ]);
       }
 
-      // Reset states
       setBookingListing(null);
       setStartDate('');
       setEndDate('');
+      setBookingQuoteState({ requestKey: '', data: null, error: '' });
+      setAcceptedBookingQuoteId('');
+      setBookingAcreage(2);
+      setBookingOperation('Land Preparation');
       setDeliveryOption('Pickup');
       setMicroRentalShared(false);
       setInsuranceOptIn(false);
+      setRequiresOperator(false);
       setNotes('');
       setSelectedDetailListing(null);
-      
       loadDashboardData();
     } catch (err) {
-      alert("Booking failed: " + err.message);
+      alert('Booking failed: ' + err.message);
     } finally {
       setBookingLoading(false);
     }
@@ -913,7 +1018,7 @@ export default function FarmerDashboard() {
   };
 
   const handleCloseBooking = async (bookingId) => {
-    if (!window.confirm("Are you sure you want to confirm completion and close this booking? Escrow payout will be released to the equipment owner.")) return;
+    if (!window.confirm("Are you sure you want to close this completed booking? AgriRent does not automatically release funds or process owner payouts.")) return;
     try {
       await apiFetch(`/api/bookings/${bookingId}/status/`, {
         method: 'PATCH',
@@ -941,6 +1046,10 @@ export default function FarmerDashboard() {
 
   // Run AI Recommendation
   const handleRunAIMatching = async () => {
+    if (!hasFarmCoordinates) {
+      alert('Set your farm service point using GPS, the map, or Location settings before requesting AI matches.');
+      return;
+    }
     setAiMatchLoading(true);
     try {
       const res = await apiFetch('/api/ai/match/', {
@@ -951,6 +1060,8 @@ export default function FarmerDashboard() {
           land_size: landSize,
           farmer_lat: farmerLocation.latitude,
           farmer_lng: farmerLocation.longitude,
+          start_date: new Date(Date.now() + 24 * 3600000).toISOString(),
+          end_date: new Date(Date.now() + 28 * 3600000).toISOString(),
           duration_hours: 4.0,
           requires_operator: true
         })
@@ -1025,27 +1136,33 @@ export default function FarmerDashboard() {
   const handleConfirmDirectBooking = async (bookingPayload) => {
     setValidatingCart(true);
     try {
+      if (!bookingPayload.quote_id) {
+        throw new Error('A valid server quote is required before booking. Refresh the quote and review it again.');
+      }
       const res = await apiFetch('/api/bookings/', {
         method: 'POST',
         body: JSON.stringify({
+          quote_id: bookingPayload.quote_id,
           equipment: bookingPayload.equipment_id,
           start_date: bookingPayload.start_date,
           end_date: bookingPayload.end_date,
           rental_type: bookingPayload.rental_type || 'hourly',
           duration: bookingPayload.duration || 4.0,
           acreage: bookingPayload.acreage || 2.0,
-          farming_operation: bookingPayload.farming_operation || 'Fieldwork',
+          farming_operation: bookingPayload.farming_operation || 'Land Preparation',
           delivery_option: bookingPayload.delivery_option || 'Pickup',
-          requires_operator: bookingPayload.requires_operator,
-          insurance_opt_in: bookingPayload.insurance_opt_in,
-          farmer_lat: farmerLocation.latitude,
-          farmer_lng: farmerLocation.longitude,
-          agreed_price: bookingPayload.item_total,
+          requires_operator: bookingPayload.requires_operator === true,
+          selected_operator_profile: bookingPayload.selected_operator_profile || bookingPayload.operator_id || null,
+          insurance_opt_in: bookingPayload.insurance_opt_in === true,
+          micro_rental_shared: bookingPayload.micro_rental_shared === true,
+          farmer_lat: bookingPayload.farmer_lat ?? farmerLocation.latitude,
+          farmer_lng: bookingPayload.farmer_lng ?? farmerLocation.longitude,
+          farm_address: bookingPayload.farm_address || farmerLocation.address || '',
           notes: bookingPayload.notes
         })
       });
 
-      alert(`Booking request #${res.id} successfully created and locked! Status: Pending Owner Approval.`);
+      alert(`Booking request #${res.id} created with the server-validated price. Status: Pending Owner Approval.`);
       setReviewModalOpen(false);
       setActiveSubTab('my-bookings');
       navigate('/dashboard/my-bookings');
@@ -1315,7 +1432,7 @@ export default function FarmerDashboard() {
             <div>
               <span className="block text-[10px] text-slate-400 uppercase tracking-wider font-extrabold">Rental Spending</span>
               <strong className="text-base sm:text-lg text-slate-800 dark:text-white">
-                ₹{analyticsData?.total_spent ?? (paymentsList.filter(p => p.status === 'Captured').reduce((acc, p) => acc + parseFloat(p.amount || 0), 0) || 0)}
+                ₹{analyticsData?.total_spent ?? paymentsList.filter(p => ['Captured', 'Refund Pending', 'Refunded'].includes(p.status)).reduce((acc, p) => acc + Math.max(0, Number(p.amount || 0) - (p.status === 'Refunded' ? Number(p.refund_amount || 0) : 0)), 0)}
               </strong>
             </div>
           </div>
@@ -1548,7 +1665,7 @@ export default function FarmerDashboard() {
                   <div className="text-[11px] text-slate-500 font-medium hidden sm:flex items-center gap-1">
                     <span>Farm Point:</span>
                     <strong className="text-slate-800 dark:text-slate-200 font-mono">
-                      {farmerLocation.latitude.toFixed(4)}, {farmerLocation.longitude.toFixed(4)}
+                      {hasFarmCoordinates ? `${farmerLatitude.toFixed(4)}, ${farmerLongitude.toFixed(4)}` : 'Not set'}
                     </strong>
                   </div>
                 </div>
@@ -1881,8 +1998,9 @@ export default function FarmerDashboard() {
                   <span className="text-xs text-slate-400 block mb-0.5">Rental Cost</span>
                   <span className="text-2xl font-black text-emerald-600 dark:text-emerald-400">
                     ₹{selectedDetailListing.rental_price_per_hour}
-                    <span className="text-sm font-semibold text-slate-400"> /day</span>
+                    <span className="text-sm font-semibold text-slate-400"> /hour</span>
                   </span>
+                  <p className="text-[10px] text-slate-400">Final rental total is confirmed by the server quote.</p>
                 </div>
 
                 <div className="border-t border-b border-slate-100 dark:border-slate-800/80 py-3.5 space-y-2 text-xs text-slate-500">
@@ -1896,12 +2014,6 @@ export default function FarmerDashboard() {
                     <span>Listed by Owner:</span>
                     <strong className="text-slate-700 dark:text-slate-300">{selectedDetailListing.owner_name}</strong>
                   </div>
-                  {selectedDetailListing.owner_phone && (
-                    <div className="flex justify-between">
-                      <span>Contact Owner:</span>
-                      <strong className="text-slate-700 dark:text-slate-300">{selectedDetailListing.owner_phone}</strong>
-                    </div>
-                  )}
                 </div>
 
                 <button
@@ -2078,12 +2190,8 @@ export default function FarmerDashboard() {
                         {b.notes && <p className="text-slate-455">Notes: <span className="italic">"{b.notes}"</span></p>}
                         
                         <div className="flex flex-wrap gap-1.5 py-1">
-                          <span className={`px-2 py-0.5 rounded text-[8px] font-black uppercase ${
-                            b.escrow_status === 'Held' ? 'bg-amber-100 text-amber-805 dark:bg-amber-950/40 dark:text-amber-400' :
-                            b.escrow_status === 'Released' ? 'bg-emerald-100 text-emerald-805 dark:bg-emerald-950/40 dark:text-emerald-400' :
-                            b.escrow_status === 'Refunded' ? 'bg-slate-100 text-slate-805 dark:bg-slate-850 dark:text-slate-400' : 'bg-slate-100 text-slate-400'
-                          }`}>
-                            Escrow: {b.escrow_status || 'N/A'}
+                          <span className="px-2 py-0.5 rounded text-[8px] font-black uppercase bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                            Payment: {b.payment_status || 'Pending'}
                           </span>
                           
                           {b.micro_rental_shared && (
@@ -2094,7 +2202,7 @@ export default function FarmerDashboard() {
 
                           {b.insurance_opt_in && (
                             <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-850 dark:bg-indigo-950/40 dark:text-indigo-400 text-[8px] font-black uppercase">
-                              Smart Insurance Covered
+                              Insurance Requested
                             </span>
                           )}
 
@@ -2116,9 +2224,11 @@ export default function FarmerDashboard() {
                             </span>
                           )}
 
-                          <span className="px-2 py-0.5 rounded bg-teal-50 dark:bg-slate-800 text-teal-700 dark:text-teal-400 text-[8px] font-bold">
-                            🌳 {b.carbon_saved_kg || 8.4} kg CO2 Saved
-                          </span>
+                          {Number(b.carbon_saved_kg) > 0 && (
+                            <span className="px-2 py-0.5 rounded bg-teal-50 dark:bg-slate-800 text-teal-700 dark:text-teal-400 text-[8px] font-bold">
+                              Estimated carbon savings: {Number(b.carbon_saved_kg).toFixed(1)} kg CO₂
+                            </span>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-2 text-[10px] text-slate-450 pt-1">
@@ -2128,7 +2238,7 @@ export default function FarmerDashboard() {
                             onClick={() => setShowLedgerBooking(b)}
                             className="text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 font-extrabold flex items-center gap-0.5 underline"
                           >
-                            Verify Blockchain Ledger
+                            View Booking Record
                           </button>
                         </div>
                       </div>
@@ -2239,122 +2349,38 @@ export default function FarmerDashboard() {
                     </div>
                   </div>
 
-                  {/* Blockchain Audit & CV Damage Verification */}
+                  {/* Booking damage evidence and insurance selection */}
                   {['Approved', 'In Progress', 'Completed'].includes(b.status) && (
                     <div className="border-t border-slate-200/50 dark:border-slate-800/80 pt-4 mt-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                       
-                      {/* Damage Detection */}
                       <div className="p-3 bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-805 rounded-xl space-y-2">
-                        <h5 className="font-extrabold text-[10px] text-emerald-600 dark:text-emerald-400 uppercase tracking-wider flex items-center gap-1">
-                          📸 AI CV Damage Detection
-                        </h5>
-                        <p className="text-[9px] text-slate-400 leading-tight">Compare machine frame before and after rental. Audited automatically.</p>
-                        
-                        <div className="grid grid-cols-2 gap-2 text-center text-[9px]">
-                          <div className="p-2 border border-dashed border-slate-200 dark:border-slate-700 rounded-lg">
-                            <span className="block text-slate-400">Before Image</span>
-                            {b.before_rental_image ? (
-                              <span className="text-emerald-600 font-bold">✓ Uploaded</span>
-                            ) : (
-                              <button
-                                onClick={() => {
-                                  b.before_rental_image = "https://images.unsplash.com/photo-533514114760-4389f572ae26?before-state";
-                                  setBookings([...bookings]);
-                                }}
-                                className="mt-1 px-1.5 py-0.5 bg-slate-100 dark:bg-slate-800 rounded font-black uppercase text-[8px]"
-                              >
-                                Upload Before
-                              </button>
-                            )}
-                          </div>
-                          <div className="p-2 border border-dashed border-slate-200 dark:border-slate-700 rounded-lg">
-                            <span className="block text-slate-400">After Image</span>
-                            {b.after_rental_image ? (
-                              <span className="text-emerald-600 font-bold">✓ Uploaded</span>
-                            ) : (
-                              <button
-                                onClick={() => {
-                                  const simulate = window.confirm("Simulate structural frame delta (dent)? OK for damage, Cancel for normal.");
-                                  b.after_rental_image = simulate ? "https://images.unsplash.com/photo-533514114760-4389f572ae26?after-dented" : "https://images.unsplash.com/photo-533514114760-4389f572ae26?after-normal";
-                                  setBookings([...bookings]);
-                                }}
-                                className="mt-1 px-1.5 py-0.5 bg-slate-100 dark:bg-slate-800 rounded font-black uppercase text-[8px]"
-                              >
-                                Upload After
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        {b.before_rental_image && b.after_rental_image && (
-                          <div className="space-y-2 pt-1 border-t border-slate-105 dark:border-slate-800/80">
-                            {(!b.damage_severity || b.damage_severity === 'N/A') ? (
-                              <button
-                                onClick={async () => {
-                                  try {
-                                    const rep = await apiFetch(`/api/bookings/${b.id}/damage/`, {
-                                      method: 'POST',
-                                      body: JSON.stringify({
-                                        before_rental_image: b.before_rental_image,
-                                        after_rental_image: b.after_rental_image
-                                      })
-                                    });
-                                    b.damage_severity = rep.damage_severity;
-                                    b.damage_dispute_report = rep.damage_report;
-                                    setBookings([...bookings]);
-                                    alert("AI Computer Vision comparison report generated successfully!");
-                                  } catch (e) {
-                                    alert(e.message);
-                                  }
-                                }}
-                                className="w-full py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded font-bold text-[9px] uppercase tracking-wider shadow-sm"
-                              >
-                                Run CV Damage Audit
-                              </button>
-                            ) : (
-                              <div className="p-2 bg-slate-50 dark:bg-slate-950 rounded border border-slate-150 dark:border-slate-850 space-y-1 text-[9px]">
-                                <div>Severity Score: <strong className={b.damage_severity === 'None' ? 'text-emerald-600' : 'text-red-500'}>{b.damage_severity}</strong></div>
-                                <p className="text-slate-405 italic">"{b.damage_dispute_report}"</p>
-                              </div>
-                            )}
+                        <h5 className="font-extrabold text-[10px] text-slate-600 dark:text-slate-300 uppercase tracking-wider">Damage evidence record</h5>
+                        <p className="text-[9px] text-slate-500 leading-tight">Photo upload and automated image-based damage assessment are not implemented in this booking screen. No damage or repair-cost conclusion is generated here.</p>
+                        {(b.before_rental_image || b.after_rental_image) && (
+                          <p className="text-[9px] text-slate-500">Stored image references are present on this booking; this screen does not validate the files or their provenance.</p>
+                        )}
+                        {b.damage_severity && b.damage_severity !== 'N/A' && (
+                          <div className="p-2 bg-slate-50 dark:bg-slate-950 rounded border border-slate-150 dark:border-slate-850 space-y-1 text-[9px]">
+                            <div>Stored severity label (unverified): <strong>{b.damage_severity}</strong></div>
+                            {b.damage_dispute_report && <p className="text-slate-500">Stored report text (not an independent assessment): “{b.damage_dispute_report}”</p>}
                           </div>
                         )}
                       </div>
 
-                      {/* Insurance Protection Claim section */}
+                      {/* Insurance selection is not proof of an insurer policy or claim. */}
                       <div className="p-3 bg-white dark:bg-slate-900 border border-slate-150 dark:border-slate-805 rounded-xl space-y-2">
                         <h5 className="font-extrabold text-[10px] text-indigo-650 dark:text-indigo-400 uppercase tracking-wider flex items-center gap-1">
-                          🛡️ Smart Insurance Claim Desk
+                          🛡️ Insurance Add-on
                         </h5>
-                        
-                        {b.insurance_opt_in ? (
-                          <div className="space-y-1.5 text-[9px] text-slate-500">
-                            <p>AgriRent Smart Damage Protection is active for this booking contract.</p>
-                            <div className="flex justify-between">
-                              <span>Claim Status:</span>
-                              <strong className="text-emerald-650">{b.insurance_claim_status || 'N/A'}</strong>
-                            </div>
-                            
-                            {b.damage_severity && b.damage_severity !== 'None' && b.damage_severity !== 'N/A' && b.insurance_claim_status === 'N/A' && (
-                              <button
-                                onClick={() => {
-                                  b.insurance_claim_status = 'Submitted';
-                                  setBookings([...bookings]);
-                                  alert("Insurance claim filed instantly based on AI CV Audit discrepancy report! Claim ID: #CLM-5421.");
-                                }}
-                                className="w-full mt-1.5 py-1.5 bg-indigo-600 hover:bg-indigo-755 text-white rounded font-bold uppercase tracking-wider text-[9px]"
-                              >
-                                File Smart Claim
-                              </button>
-                            )}
-                            {b.insurance_claim_status === 'Submitted' && (
-                              <div className="p-1.5 bg-indigo-50 dark:bg-slate-950 rounded text-indigo-750 dark:text-indigo-400 border border-indigo-100 dark:border-indigo-900/60 leading-tight">
-                                Claim submitted under review. Payout will process to escrow refund automatically.
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <p className="text-slate-400 text-[9px] leading-tight">No insurance policy opted-in for this booking. Renter remains liable for any discrepancy reports generated by the CV audit.</p>
+                        <p className="text-slate-500 text-[9px] leading-tight">
+                          {b.insurance_opt_in
+                            ? 'Insurance was selected during booking. No insurer policy, coverage, or claim-processing integration is connected here.'
+                            : 'No insurance add-on was selected for this booking.'}
+                        </p>
+                        {b.insurance_claim_status && b.insurance_claim_status !== 'N/A' && (
+                          <p className="text-slate-500 text-[9px]">
+                            Stored claim label: {b.insurance_claim_status}. This is not insurer confirmation or a payout status.
+                          </p>
                         )}
                       </div>
 
@@ -2628,17 +2654,19 @@ export default function FarmerDashboard() {
         </div>
       )}
 
-      {/* 4.6 Payments, Razorpay Escrow & Invoices Tab */}
+      {/* 4.6 Payment Transactions & Receipts Tab */}
       {activeSubTab === 'payments' && (
         <div className="space-y-6 animate-fade-in text-xs">
           <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-6">
             <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
               <div>
                 <h3 className="text-base font-bold text-slate-850 dark:text-slate-100 flex items-center gap-2">
-                  <span>💳</span> Razorpay Payment Transactions & Escrow Receipts
+                  <span>💳</span> Payment Transactions & Receipts
                 </h3>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  Secure RBI-compliant payments via Razorpay Gateway. Funds are held in escrow until machinery work is verified.
+                  {token?.startsWith('mock-')
+                    ? 'Browser-local demo only: simulated rows are not provider transactions; no real charge or refund occurs.'
+                    : 'Razorpay payment and refund states are recorded by the backend. AgriRent does not hold funds in escrow or process owner payouts.'}
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -2659,7 +2687,7 @@ export default function FarmerDashboard() {
                 <Receipt className="w-12 h-12 mx-auto text-slate-300 dark:text-slate-600" />
                 <p className="text-sm font-medium">No payment transactions recorded yet.</p>
                 <p className="text-xs max-w-md mx-auto">
-                  When you book equipment and make payment through Razorpay, your order receipts, transaction hashes, and escrow status will appear here.
+                  If a payment or refund is processed by the configured provider, its transaction identifiers and recorded status appear here. No escrow balance is shown.
                 </p>
               </div>
             ) : (
@@ -2669,7 +2697,7 @@ export default function FarmerDashboard() {
                     <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-400 uppercase tracking-wider">
                       <th className="py-3 px-4 font-semibold">Tx ID / Receipt</th>
                       <th className="py-3 px-4 font-semibold">Equipment & Booking</th>
-                      <th className="py-3 px-4 font-semibold">Razorpay Order / Pay ID</th>
+                      <th className="py-3 px-4 font-semibold">Provider Order / Payment ID</th>
                       <th className="py-3 px-4 font-semibold">Amount</th>
                       <th className="py-3 px-4 font-semibold">Status</th>
                       <th className="py-3 px-4 font-semibold">Date</th>
@@ -2691,7 +2719,7 @@ export default function FarmerDashboard() {
                         </td>
                         <td className="py-3.5 px-4 font-mono text-[11px]">
                           <span className="text-slate-600 dark:text-slate-400 block">{tx.razorpay_order_id}</span>
-                          <span className="text-emerald-600 dark:text-emerald-400 block">{tx.razorpay_payment_id || 'Awaiting Authorization'}</span>
+                          <span className="text-emerald-600 dark:text-emerald-400 block">{tx.provider === 'Mock' ? 'Demo only — no provider payment ID' : (tx.razorpay_payment_id || 'Awaiting Authorization')}</span>
                         </td>
                         <td className="py-3.5 px-4 font-bold text-slate-900 dark:text-white">
                           ₹{tx.amount}
@@ -2774,11 +2802,11 @@ export default function FarmerDashboard() {
             </button>
 
             <div className="text-center border-b border-slate-100 dark:border-slate-800 pb-4">
-              <div className="w-12 h-12 bg-emerald-100 dark:bg-emerald-950/50 text-emerald-600 rounded-2xl mx-auto flex items-center justify-center mb-2">
+              <div className={`w-12 h-12 rounded-2xl mx-auto flex items-center justify-center mb-2 ${paymentReceiptModal.status === 'Captured' ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-600' : 'bg-slate-100 dark:bg-slate-800 text-slate-500'}`}>
                 <CheckCircle2 className="w-7 h-7" />
               </div>
-              <h3 className="text-lg font-black text-slate-900 dark:text-white">Payment Receipt</h3>
-              <p className="text-xs text-slate-400">Razorpay Verified Smart Contract Transaction</p>
+              <h3 className="text-lg font-black text-slate-900 dark:text-white">Payment Transaction Record</h3>
+              <p className="text-xs text-slate-400">Recorded payment transaction details</p>
             </div>
 
             <div className="bg-slate-50 dark:bg-slate-950/40 rounded-xl p-4 space-y-2.5 text-xs text-slate-700 dark:text-slate-350 border border-slate-100 dark:border-slate-800/80">
@@ -2803,13 +2831,18 @@ export default function FarmerDashboard() {
                 <span>{new Date(paymentReceiptModal.created_at || Date.now()).toLocaleString()}</span>
               </div>
               <div className="flex justify-between border-t border-slate-200 dark:border-slate-800 pt-2 font-bold text-sm text-slate-900 dark:text-white">
-                <span>Total Amount Paid:</span>
+                <span>Transaction Amount:</span>
                 <span className="text-emerald-600 dark:text-emerald-400">₹{paymentReceiptModal.amount}</span>
               </div>
               <div className="flex justify-between text-[11px] text-slate-500">
-                <span>Escrow Status:</span>
-                <span className="text-emerald-600 font-bold uppercase">Locked in Escrow</span>
+                <span>Payment Status:</span>
+                <span className="font-bold uppercase">{paymentReceiptModal.status || 'Pending provider confirmation'}</span>
               </div>
+              <p className="text-[10px] text-slate-500">
+                {paymentReceiptModal.provider === 'Mock'
+                  ? 'Browser-local demo only; no payment-provider capture or refund occurred.'
+                  : 'AgriRent records the payment provider status; this receipt does not represent escrow custody or an owner payout.'}
+              </p>
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
@@ -2839,7 +2872,7 @@ export default function FarmerDashboard() {
                 <span>📍</span> Live Mission & Field Telemetry Tracking
               </h2>
               <p className="text-xs text-slate-450 mt-1">
-                Real-time GPS tracking for assigned certified machinery operators en route to your farm coordinate.
+                Latest server-reported location and route details for operator assignments shared with your account. Refresh requests current server data; no continuous background feed is implied.
               </p>
             </div>
 
@@ -2857,7 +2890,7 @@ export default function FarmerDashboard() {
               <Tractor className="w-12 h-12 mx-auto text-slate-300 dark:text-slate-700 animate-pulse" />
               <h3 className="text-base font-bold text-slate-700 dark:text-slate-300">No Active Operator Missions</h3>
               <p className="text-xs text-slate-400 max-w-md mx-auto">
-                When you book machinery and request a certified operator, live location telemetry, machine transit ETA, and operator route maps appear here automatically.
+                For bookings with an operator assignment, authorized route and last-reported location details appear here when returned by the server. Refresh to request current data; continuous GPS updates are not guaranteed.
               </p>
               <button
                 onClick={() => { setActiveSubTab('listings'); setSelectedDetailListing(null); }}
@@ -2894,19 +2927,19 @@ export default function FarmerDashboard() {
                   <div className="h-48 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800">
                     <OperatorRouteMap
                       operatorLocation={{
-                        latitude: b.latest_assignment?.current_operator_lat || 18.5204,
-                        longitude: b.latest_assignment?.current_operator_lng || 73.8567
+                        latitude: b.latest_assignment?.current_operator_lat,
+                        longitude: b.latest_assignment?.current_operator_lng
                       }}
                       pickupLocation={{
-                        latitude: parseFloat(b.equipment_details?.location_latitude || 18.5204),
-                        longitude: parseFloat(b.equipment_details?.location_longitude || 73.8567),
+                        latitude: b.equipment_details?.location_latitude,
+                        longitude: b.equipment_details?.location_longitude,
                         address: b.equipment_details?.address,
                         owner_name: b.equipment_details?.owner_name
                       }}
                       destinationLocation={{
-                        latitude: parseFloat(farmerLocation?.latitude || 18.5204),
-                        longitude: parseFloat(farmerLocation?.longitude || 73.8567),
-                        address: farmerLocation?.address,
+                        latitude: b.farm_latitude,
+                        longitude: b.farm_longitude,
+                        address: b.farm_address,
                         farmer_name: user?.username
                       }}
                       status={b.latest_assignment?.status || 'EN_ROUTE'}
@@ -3003,25 +3036,27 @@ export default function FarmerDashboard() {
                   {user?.first_name ? `${user.first_name} ${user.last_name}` : user?.username}
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Role: <strong className="text-emerald-600 uppercase font-black">{user?.role || 'Farmer'}</strong> • KYC Aadhaar Status: <strong className="text-emerald-600 font-bold">{user?.aadhaar_kyc_status || 'Verified'}</strong>
+                  Role: <strong className="text-emerald-600 uppercase font-black">{user?.role || 'Farmer'}</strong> • KYC Aadhaar Status: <strong className="text-slate-600 dark:text-slate-300 font-bold">{user?.aadhaar_kyc_status || 'Not recorded'}</strong>
                 </p>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Email: {user?.email} • Phone: {user?.phone_number || '+91 98220 11001'}
+                  Email: {user?.email || 'Not provided'} • Phone: {user?.phone_number || 'Not provided'}
                 </p>
               </div>
             </div>
 
             <div className="border-t border-slate-100 dark:border-slate-800 pt-5 space-y-4">
               <h3 className="font-extrabold text-sm text-slate-900 dark:text-white">
-                Default Farm Service Point & Machinery Dispatch Coordinates
+                Farm Service Point (current session)
               </h3>
+              <p className="text-[10px] text-slate-500">Location is not saved to your profile. It is sent when you request a quote or AI match; a submitted booking stores it on that booking for authorized participants.</p>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="text-[10px] font-bold text-slate-400 uppercase">Selected Farm Address</label>
+                  <label className="text-[10px] font-bold text-slate-400 uppercase">Farm Address or Service Directions</label>
                   <input
                     type="text"
-                    value={farmerLocation?.address || ''}
+                    maxLength={255}
+                    value={farmerLocation?.address ?? ''}
                     onChange={(e) => setFarmerLocation(prev => ({ ...prev, address: e.target.value }))}
                     className="w-full mt-1 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold"
                   />
@@ -3032,9 +3067,11 @@ export default function FarmerDashboard() {
                     <label className="text-[10px] font-bold text-slate-400 uppercase">Latitude</label>
                     <input
                       type="number"
-                      step="0.0001"
-                      value={farmerLocation?.latitude || 18.5204}
-                      onChange={(e) => setFarmerLocation(prev => ({ ...prev, latitude: parseFloat(e.target.value) || 18.5204 }))}
+                      step="0.000001"
+                      min="-90"
+                      max="90"
+                      value={farmerLocation?.latitude ?? ''}
+                      onChange={(e) => setFarmerLocation(prev => ({ ...prev, latitude: e.target.value }))}
                       className="w-full mt-1 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-mono font-bold"
                     />
                   </div>
@@ -3042,28 +3079,25 @@ export default function FarmerDashboard() {
                     <label className="text-[10px] font-bold text-slate-400 uppercase">Longitude</label>
                     <input
                       type="number"
-                      step="0.0001"
-                      value={farmerLocation?.longitude || 73.8567}
-                      onChange={(e) => setFarmerLocation(prev => ({ ...prev, longitude: parseFloat(e.target.value) || 73.8567 }))}
+                      step="0.000001"
+                      min="-180"
+                      max="180"
+                      value={farmerLocation?.longitude ?? ''}
+                      onChange={(e) => setFarmerLocation(prev => ({ ...prev, longitude: e.target.value }))}
                       className="w-full mt-1 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-mono font-bold"
                     />
                   </div>
                 </div>
               </div>
 
-              <div className="flex gap-2 pt-2">
+              <div className="pt-2">
                 <button
                   onClick={requestBrowserGps}
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-sm"
+                  disabled={gpsLoading}
+                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-sm"
                 >
                   <MapPin className="w-3.5 h-3.5" />
-                  <span>Update from Browser GPS</span>
-                </button>
-                <button
-                  onClick={() => alert("Farm location coordinates updated successfully!")}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs"
-                >
-                  Save Farm Profile
+                  <span>{gpsLoading ? 'Getting browser location...' : 'Use Browser GPS for this session'}</span>
                 </button>
               </div>
             </div>
@@ -3320,7 +3354,7 @@ export default function FarmerDashboard() {
           <div className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl shadow-2xl overflow-hidden border border-emerald-100 dark:border-slate-800/80 animate-scale-up">
             <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
               <h3 className="font-bold text-slate-850 dark:text-slate-100">Configure Rental Booking</h3>
-              <button onClick={() => setBookingListing(null)} className="text-slate-400 hover:text-slate-650">
+              <button onClick={closeBookingModal} className="text-slate-400 hover:text-slate-650">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -3338,7 +3372,7 @@ export default function FarmerDashboard() {
                 </div>
                 <div className="space-y-1 text-xs">
                   <h4 className="font-extrabold text-slate-800 dark:text-slate-100">{bookingListing.title}</h4>
-                  <p className="text-slate-400">Daily Rental: <strong>₹{bookingListing.rental_price_per_hour}/day</strong></p>
+                  <p className="text-slate-400">Listed rate: <strong>₹{bookingListing.rental_price_per_hour}/hour</strong>. Final total comes from the server quote.</p>
                   <p className="text-[10px] text-emerald-600 dark:text-emerald-400 uppercase font-black">{bookingListing.category}</p>
                 </div>
               </div>
@@ -3367,9 +3401,47 @@ export default function FarmerDashboard() {
                 </div>
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label className="block font-bold text-slate-450 mb-1.5">Farm acreage (acres)</label>
+                  <input
+                    type="number"
+                    min="0.01"
+                    max="10000"
+                    step="0.1"
+                    required
+                    value={bookingAcreage}
+                    onChange={(e) => setBookingAcreage(e.target.value)}
+                    className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-450 mb-1.5">Farming operation</label>
+                  <select
+                    value={bookingOperation}
+                    onChange={(e) => setBookingOperation(e.target.value)}
+                    className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none"
+                  >
+                    <option>Land Preparation</option>
+                    <option>Plowing</option>
+                    <option>Sowing</option>
+                    <option>Harvesting</option>
+                    <option>Spraying</option>
+                    <option>Soil Preparation</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl border border-blue-200 dark:border-blue-900/50 bg-blue-50/60 dark:bg-blue-950/20 text-[10px]">
+                <div className="font-bold text-blue-800 dark:text-blue-300">Farm service point used for this quote</div>
+                <p className="mt-1 text-slate-600 dark:text-slate-400">{farmerLocation?.address || 'No farm address entered'}</p>
+                <p className="mt-1 text-slate-500">{hasFarmCoordinates ? `${farmerLatitude}, ${farmerLongitude}` : 'Coordinates not set'} · This location is sent with the quote and, if submitted, saved on the booking. It is not saved as a Farmer profile location.</p>
+              </div>
+
               {/* Usage Hours Selector */}
               <div className="text-xs">
-                <label className="block font-bold text-slate-450 mb-1.5">Usage Hours Per Day</label>
+                <label className="block font-bold text-slate-450 mb-1.5">Requested usage hours per day</label>
+                <p className="text-[10px] text-slate-400 mb-1">Scheduling note only; the server quote determines the amount.</p>
                 <select
                   value={usageHours}
                   onChange={(e) => setUsageHours(e.target.value)}
@@ -3394,7 +3466,7 @@ export default function FarmerDashboard() {
                         : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500'
                     }`}
                   >
-                    <ShoppingBag className="w-3.5 h-3.5" /> Self-Pickup (Free)
+                    <ShoppingBag className="w-3.5 h-3.5" /> Self-Pickup
                   </button>
                   <button
                     type="button"
@@ -3405,11 +3477,11 @@ export default function FarmerDashboard() {
                         : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500'
                     }`}
                   >
-                    <Truck className="w-3.5 h-3.5" /> Delivery (+₹500)
+                    <Truck className="w-3.5 h-3.5" /> Delivery (price in quote)
                   </button>
                 </div>
               </div>
-              {/* Cooperative Renting & Smart Insurance */}
+              {/* Optional quote discounts, insurance request, and operator assistance */}
               <div className="space-y-3 pt-2 text-xs border-t border-slate-100 dark:border-slate-800">
                 <div className="flex items-start gap-2">
                   <input
@@ -3421,26 +3493,11 @@ export default function FarmerDashboard() {
                   />
                   <div className="flex-1">
                     <label htmlFor="microRentalShared" className="font-bold text-slate-700 dark:text-slate-200 block">
-                      Opt-in Shared Cooperative Renting (Split Cost 50-50)
+                      Apply cooperative sharing discount
                     </label>
-                    <span className="text-[10px] text-slate-450 block leading-tight">Shared booking splits logistics costs and applies pay-per-hour model.</span>
+                    <span className="text-[10px] text-slate-450 block leading-tight">The quote applies a 40% rental discount. This does not create a shared booking or split payment with another farmer.</span>
                   </div>
                 </div>
-
-                {microRentalShared && (
-                  <div className="pl-6 animate-fade-in">
-                    <label className="block text-[10px] font-bold text-slate-400 mb-1">Select Cooperative Group</label>
-                    <select
-                      value={cooperativeGroup}
-                      onChange={(e) => setCooperativeGroup(e.target.value)}
-                      className="w-full p-2.5 rounded-lg border border-slate-200 dark:border-slate-750 bg-slate-50 dark:bg-slate-800 text-[11px] text-slate-800 focus:outline-none dark:text-slate-100"
-                    >
-                      <option>Saravanampatti Farmers Cooperative</option>
-                      <option>Coimbatore Paddy Association</option>
-                      <option>Tiruppur Organic Cooperative</option>
-                    </select>
-                  </div>
-                )}
 
                 <div className="flex items-start gap-2">
                   <input
@@ -3452,9 +3509,9 @@ export default function FarmerDashboard() {
                   />
                   <div className="flex-1">
                     <label htmlFor="insuranceOptIn" className="font-bold text-slate-700 dark:text-slate-200 block">
-                      Add Smart Insurance Protection (+ ₹150/day)
+                      Request insurance add-on (priced in quote)
                     </label>
-                    <span className="text-[10px] text-slate-450 block leading-tight">Covers damage, machinery breakdown, and theft claims. Claim tracking is automated.</span>
+                    <span className="text-[10px] text-slate-450 block leading-tight">The quoted insurance fee is not confirmation of a policy or coverage; no insurer/claim integration is connected.</span>
                   </div>
                 </div>
 
@@ -3468,9 +3525,9 @@ export default function FarmerDashboard() {
                   />
                   <div className="flex-1">
                     <label htmlFor="requiresOperator" className="font-bold text-slate-700 dark:text-slate-200 block">
-                      Request Certified Operator Assistance (+ ₹350 flat fee)
+                      Request operator assistance (priced in quote)
                     </label>
-                    <span className="text-[10px] text-slate-450 block leading-tight">Automatically dispatches AI-matched nearby verified operator to navigate, collect machine, and execute field operations.</span>
+                    <span className="text-[10px] text-slate-450 block leading-tight">Operator availability and assignment are subject to the dispatch workflow; this request does not guarantee an operator.</span>
                   </div>
                 </div>
               </div>
@@ -3487,86 +3544,70 @@ export default function FarmerDashboard() {
                 />
               </div>
 
-              {/* 4. Booking Summary Box */}
-              {bookingDays > 0 && (() => {
-                let currentTotal = baseCost;
-                if (microRentalShared) currentTotal = currentTotal * 0.5;
-                if (insuranceOptIn) currentTotal += 150 * bookingDays;
-                currentTotal += deliveryCost;
-                
-                return (
-                  <div className="p-3 bg-emerald-50 dark:bg-slate-850 rounded-xl border border-emerald-100 dark:border-slate-800 text-xs flex gap-3 text-slate-650 dark:text-slate-300">
-                    <div className="w-[120px] h-[90px] rounded-lg overflow-hidden bg-white dark:bg-slate-800 flex-shrink-0 border border-slate-200 dark:border-slate-700 flex items-center justify-center">
-                      <img 
-                        src={bookingListing.image || bookingListing.image_url || getFallbackImage(bookingListing.category)} 
-                        alt={bookingListing.title} 
-                        onError={(e) => handleImageError(e, bookingListing.category)}
-                        style={{ width: '120px', height: '90px', objectFit: 'cover' }}
-                        className="w-full h-full object-cover" 
-                      />
+              <div className="p-4 bg-emerald-50 dark:bg-slate-850 rounded-xl border border-emerald-100 dark:border-slate-800 text-xs space-y-2 text-slate-650 dark:text-slate-300">
+                <h4 className="font-extrabold uppercase tracking-wider text-[10px] text-emerald-700 dark:text-emerald-400">Server Price Quote</h4>
+                {currentBookingQuoteError && (
+                  <p className="text-rose-600 dark:text-rose-400">{currentBookingQuoteError}</p>
+                )}
+                {!currentBookingQuote && !currentBookingQuoteError && (
+                  <p className="text-slate-500">Set the schedule and request a server quote to see the current itemized total.</p>
+                )}
+                {currentBookingQuote && (
+                  <>
+                    {!currentBookingQuote.is_available && (
+                      <p className="text-amber-700 dark:text-amber-400">{currentBookingQuote.conflict_message || 'This equipment is unavailable for the selected slot.'}</p>
+                    )}
+                    <div className="flex justify-between"><span>Rental, before adjustments</span><strong>₹{currentBookingQuote.pricing_breakdown?.raw_base_rental}</strong></div>
+                    <div className="flex justify-between"><span>Adjusted rental</span><strong>₹{currentBookingQuote.pricing_breakdown?.adjusted_rental}</strong></div>
+                    {Number(currentBookingQuote.pricing_breakdown?.operator_charges) > 0 && (
+                      <div className="flex justify-between"><span>Operator charge</span><strong>₹{currentBookingQuote.pricing_breakdown.operator_charges}</strong></div>
+                    )}
+                    {Number(currentBookingQuote.pricing_breakdown?.transport_charges) > 0 && (
+                      <div className="flex justify-between"><span>Delivery charge</span><strong>₹{currentBookingQuote.pricing_breakdown.transport_charges}</strong></div>
+                    )}
+                    {Number(currentBookingQuote.pricing_breakdown?.insurance_charges) > 0 && (
+                      <div className="flex justify-between"><span>Insurance add-on fee (coverage unconfirmed)</span><strong>₹{currentBookingQuote.pricing_breakdown.insurance_charges}</strong></div>
+                    )}
+                    {Number(currentBookingQuote.pricing_breakdown?.total_discounts) > 0 && (
+                      <div className="flex justify-between text-emerald-700 dark:text-emerald-400"><span>Discounts</span><strong>-₹{currentBookingQuote.pricing_breakdown.total_discounts}</strong></div>
+                    )}
+                    <div className="flex justify-between"><span>GST</span><strong>₹{currentBookingQuote.pricing_breakdown?.taxes_amount}</strong></div>
+                    <div className="flex justify-between border-t border-slate-200 dark:border-slate-700 pt-2 text-sm font-black">
+                      <span>Server-calculated total</span><strong className="text-emerald-700 dark:text-emerald-400">₹{currentBookingQuote.pricing_breakdown?.estimated_total}</strong>
                     </div>
-                    <div className="flex-1 space-y-1">
-                      <h4 className="font-extrabold uppercase tracking-wider text-[10px] text-emerald-700 dark:text-emerald-400">Booking Summary</h4>
-                      <div className="flex justify-between">
-                        <span>Equipment:</span>
-                        <strong className="text-slate-705 dark:text-slate-105">{bookingListing.category}</strong>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>Base Price:</span>
-                        <strong>₹{bookingListing.rental_price_per_hour}/day</strong>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>Calculated Days:</span>
-                        <strong>{bookingDays} days</strong>
-                      </div>
-                      {microRentalShared && (
-                        <div className="flex justify-between text-emerald-600 dark:text-emerald-450 font-bold">
-                          <span>Cooperative Share (50%):</span>
-                          <span>✓ Active</span>
-                        </div>
-                      )}
-                      {insuranceOptIn && (
-                        <div className="flex justify-between text-indigo-600 dark:text-indigo-400">
-                          <span>Smart Insurance:</span>
-                          <strong>+ ₹{150 * bookingDays}</strong>
-                        </div>
-                      )}
-                      {deliveryCost > 0 && (
-                        <div className="flex justify-between">
-                          <span>Delivery Fee:</span>
-                          <strong>+ ₹{deliveryCost}</strong>
-                        </div>
-                      )}
-                      
-                      {/* Carbon footprint savings */}
-                      <div className="flex justify-between text-[10px] text-emerald-700 dark:text-emerald-450 pt-1.5 border-t border-dashed border-slate-200 dark:border-slate-700">
-                        <span>Carbon Savings:</span>
-                        <strong>{(microRentalShared ? 18.2 * bookingDays : 8.4 * bookingDays).toFixed(1)} kg CO2</strong>
-                      </div>
-
-                      <div className="border-t border-slate-200/50 dark:border-slate-700 mt-2 pt-2 flex justify-between items-center text-sm">
-                        <span className="font-bold">Total Cost:</span>
-                        <strong className="text-emerald-700 dark:text-emerald-400 text-base">₹{currentTotal}</strong>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
+                    <p className="text-[10px] text-slate-500">Quote expires {currentBookingQuote.quote_expires_at ? new Date(currentBookingQuote.quote_expires_at).toLocaleString() : 'soon'}. Changes require a fresh quote.</p>
+                    {currentBookingQuote.is_available && (
+                      <label className="flex items-start gap-2 border-t border-slate-200 dark:border-slate-700 pt-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={acceptedBookingQuoteId === currentBookingQuote.quote_id}
+                          onChange={(event) => setAcceptedBookingQuoteId(event.target.checked ? currentBookingQuote.quote_id : '')}
+                          className="mt-0.5 accent-emerald-600"
+                        />
+                        <span>I reviewed and accept this exact server-calculated total. If it changes or expires, I will review it again.</span>
+                      </label>
+                    )}
+                  </>
+                )}
+                <p className="text-[10px] text-slate-500">Submitting creates a booking request for Owner approval; it does not collect payment or create escrow or insurance coverage.</p>
+              </div>
 
               <div className="flex gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={() => setBookingListing(null)}
+                  onClick={closeBookingModal}
                   className="flex-1 py-2.5 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-xl font-bold text-xs"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={bookingLoading || bookingDays <= 0}
+                  disabled={bookingLoading || bookingQuoteLoading || bookingDays <= 0 ||
+                    Boolean(currentBookingQuote && !currentBookingQuote.is_available) ||
+                    Boolean(currentBookingQuote?.is_available && acceptedBookingQuoteId !== currentBookingQuote.quote_id)}
                   className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs shadow-md disabled:opacity-50"
                 >
-                  {bookingLoading ? "Submitting Request..." : "Confirm Booking"}
+                  {bookingLoading ? 'Submitting request...' : bookingQuoteLoading ? 'Requesting quote...' : currentBookingQuote?.is_available ? 'Submit booking request' : 'Get server quote'}
                 </button>
               </div>
             </form>
@@ -3625,9 +3666,10 @@ export default function FarmerDashboard() {
                 <strong className="text-slate-700 dark:text-slate-200">{receiptData.hours} hrs/day</strong>
               </div>
               <div className="flex justify-between">
-                <span>Paid (Total Cost):</span>
+                <span>Server-quoted total:</span>
                 <strong className="text-slate-700 dark:text-slate-200">₹{receiptData.cost}</strong>
               </div>
+              <p className="text-[10px] text-slate-500">No payment was collected by submitting this booking request.</p>
               <div className="flex justify-between">
                 <span>Booking Status:</span>
                 <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-600 dark:bg-amber-950/40 font-bold uppercase tracking-wider text-[9px] border border-amber-100">
@@ -3646,95 +3688,66 @@ export default function FarmerDashboard() {
         </div>
       )}
 
-      {/* Blockchain Ledger Audit Overlay */}
+      {/* Booking summary; this app does not store a blockchain/IPFS audit trail. */}
       {showLedgerBooking && (
         <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-[600] flex items-center justify-center p-4">
-          <div className="w-full max-w-lg bg-slate-900 border border-emerald-500/30 rounded-2xl shadow-[0_0_50px_rgba(16,185,129,0.15)] overflow-hidden animate-scale-up text-white p-6 space-y-6">
+          <div className="w-full max-w-lg bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden animate-scale-up text-white p-6 space-y-6">
             <div className="flex justify-between items-center border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center font-bold text-lg animate-pulse">
-                  ⛓️
-                </div>
-                <div>
-                  <h3 className="font-bold text-sm text-emerald-400 uppercase tracking-widest">Hyperledger / IPFS Audit Log</h3>
-                  <p className="text-[10px] text-slate-400 font-sans">Decentralized Trust Ledger Verification</p>
-                </div>
+              <div>
+                <h3 className="font-bold text-sm text-white uppercase tracking-widest">Booking Record</h3>
+                <p className="text-[10px] text-slate-400 font-sans">Booking #{showLedgerBooking.id}</p>
               </div>
-              <button 
+              <button
                 onClick={() => setShowLedgerBooking(null)}
                 className="text-slate-400 hover:text-white text-lg font-bold"
+                aria-label="Close booking record"
               >
                 ✕
               </button>
             </div>
 
-            <div className="space-y-4 text-xs font-sans">
-              <div className="grid grid-cols-2 gap-4">
-                <div className="bg-slate-950/60 p-3 rounded-xl border border-slate-800">
-                  <span className="text-[10px] text-slate-500 block uppercase font-bold">Renter (Farmer)</span>
-                  <span className="font-semibold text-slate-200">{showLedgerBooking.farmer_name || 'Agri Farmer'}</span>
-                  <span className="block text-[9px] text-slate-500 mt-1">Verified KYC: Yes (Aadhaar)</span>
-                </div>
-                <div className="bg-slate-950/60 p-3 rounded-xl border border-slate-800">
-                  <span className="text-[10px] text-slate-500 block uppercase font-bold">Lessor (Owner)</span>
-                  <span className="font-semibold text-slate-200">{showLedgerBooking.equipment_details?.owner_name || 'Agri Owner'}</span>
-                  <span className="block text-[9px] text-slate-500 mt-1">Verified KYC: Yes (Aadhaar)</span>
-                </div>
+            <div className="bg-slate-950/60 p-4 rounded-xl border border-slate-800 space-y-2 text-xs">
+              <div className="flex justify-between gap-4">
+                <span className="text-slate-400">Equipment</span>
+                <span className="text-right font-semibold">{showLedgerBooking.equipment_details?.title || 'Equipment'}</span>
               </div>
-
-              <div className="bg-slate-950/60 p-3 rounded-xl border border-slate-800 space-y-2">
-                <span className="text-[10px] text-slate-500 block uppercase font-bold">Rental Ledger Agreement Details</span>
-                <div className="grid grid-cols-2 gap-y-1.5 text-[11px] text-slate-350">
-                  <div>Contract ID:</div>
-                  <div className="text-right font-mono text-emerald-400">#AGR-{showLedgerBooking.id}</div>
-                  <div>Asset Model:</div>
-                  <div className="text-right text-slate-200 font-semibold">{showLedgerBooking.equipment_details?.title}</div>
-                  <div>Rental Period:</div>
-                  <div className="text-right text-slate-200 font-mono">{showLedgerBooking.start_date?.split('T')[0]} to {showLedgerBooking.end_date?.split('T')[0]}</div>
-                  <div>Payment Escrow:</div>
-                  <div className="text-right text-slate-200 font-semibold">{showLedgerBooking.escrow_status || 'N/A'}</div>
-                  <div>Insurance Protection:</div>
-                  <div className="text-right text-slate-200 font-semibold">{showLedgerBooking.insurance_opt_in ? 'Yes (Protected)' : 'No'}</div>
-                  <div>Carbon Offset Score:</div>
-                  <div className="text-right text-emerald-400 font-semibold">{showLedgerBooking.carbon_saved_kg || 8.4} kg CO2</div>
-                </div>
+              <div className="flex justify-between gap-4">
+                <span className="text-slate-400">Rental period</span>
+                <span className="text-right font-mono">{showLedgerBooking.start_date?.split('T')[0]} to {showLedgerBooking.end_date?.split('T')[0]}</span>
               </div>
-
-              <div className="space-y-2">
-                <div>
-                  <div className="flex justify-between items-center">
-                    <span className="text-[10px] text-slate-400 block uppercase font-bold">Smart Contract Address Hash</span>
-                    <span className="text-[9px] text-emerald-400 font-bold px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20">STATE: VERIFIED</span>
-                  </div>
-                  <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-800 font-mono text-[9px] break-all text-slate-300">
-                    {showLedgerBooking.blockchain_contract_hash || `0x${Array.from({length: 64}, (_, idx) => ((showLedgerBooking.id * 17 + idx * 31) % 16).toString(16)).join('')}`}
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex justify-between items-center">
-                    <span className="text-[10px] text-slate-400 block uppercase font-bold">IPFS File Metadata (CID v1)</span>
-                    <span className="text-[9px] text-teal-400 font-bold px-1.5 py-0.5 rounded bg-teal-500/10 border border-teal-500/20">STORAGE: ANCHORED</span>
-                  </div>
-                  <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-800 font-mono text-[9px] break-all text-slate-300">
-                    {showLedgerBooking.blockchain_ipfs_hash || `Qm${Array.from({length: 44}, (_, idx) => ((showLedgerBooking.id * 23 + idx * 19) % 16).toString(16)).join('')}`}
-                  </div>
-                </div>
+              <div className="flex justify-between gap-4">
+                <span className="text-slate-400">Booking status</span>
+                <span className="text-right font-semibold">{showLedgerBooking.status || 'N/A'}</span>
               </div>
+              <div className="flex justify-between gap-4">
+                <span className="text-slate-400">Payment status</span>
+                <span className="text-right font-semibold">{showLedgerBooking.payment_status || 'Pending'}</span>
+              </div>
+              <div className="flex justify-between gap-4">
+                <span className="text-slate-400">Transaction amount</span>
+                <span className="text-right font-semibold">₹{showLedgerBooking.total_cost ?? 'N/A'}</span>
+              </div>
+              <div className="flex justify-between gap-4">
+                <span className="text-slate-400">Insurance add-on</span>
+                <span className="text-right font-semibold">{showLedgerBooking.insurance_opt_in ? 'Selected; coverage unconfirmed' : 'Not selected'}</span>
+              </div>
+              {Number(showLedgerBooking.carbon_saved_kg) > 0 && (
+                <div className="flex justify-between gap-4">
+                  <span className="text-slate-400">Estimated carbon savings</span>
+                  <span className="text-right font-semibold">{Number(showLedgerBooking.carbon_saved_kg).toFixed(1)} kg CO₂</span>
+                </div>
+              )}
             </div>
 
-            <div className="bg-emerald-950/20 border border-emerald-500/20 rounded-xl p-3 flex gap-2.5 text-slate-350 text-[10px] font-sans">
-              <span className="text-sm">🛡️</span>
-              <p className="leading-normal">
-                This transaction has been cryptographically signed and stored across the AgriRent decentralized validator nodes. Ownership records, escrow release keys, and carbon reduction metrics are locked and immutable.
-              </p>
+            <div className="bg-amber-950/20 border border-amber-500/20 rounded-xl p-3 text-slate-300 text-[10px] font-sans">
+              This is an application booking record, not a cryptographically signed agreement. No blockchain, IPFS, escrow custody, or owner payout integration is configured.
             </div>
 
             <button
               onClick={() => setShowLedgerBooking(null)}
               className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs shadow-md transition-all uppercase tracking-wider"
             >
-              Close Blockchain Audit View
+              Close Booking Record
             </button>
           </div>
         </div>
@@ -3761,7 +3774,7 @@ export default function FarmerDashboard() {
                     </span>
                   </div>
                   <h3 className="text-base sm:text-lg font-black text-white mt-0.5">
-                    Live GPS Tracker: {trackingAssignment.machine_title}
+                    Assignment Location Record: {trackingAssignment.machine_title}
                   </h3>
                 </div>
               </div>
@@ -3793,7 +3806,7 @@ export default function FarmerDashboard() {
                 <div className="p-3 bg-emerald-50/60 dark:bg-emerald-950/30 rounded-2xl border border-emerald-100 dark:border-emerald-900/40">
                   <span className="text-[10px] text-emerald-600 dark:text-emerald-400 block font-bold uppercase">Destination Farm Field</span>
                   <strong className="text-xs text-slate-800 dark:text-white block mt-0.5 truncate">{trackingAssignment.destination?.farmer_name || user?.username}</strong>
-                  <span className="text-[11px] text-slate-500 block truncate">{trackingAssignment.destination?.address || farmerLocation?.address}</span>
+                  <span className="text-[11px] text-slate-500 block truncate">{trackingAssignment.destination?.address || 'Destination address is not available in this tracking response.'}</span>
                 </div>
               </div>
 
@@ -3801,8 +3814,8 @@ export default function FarmerDashboard() {
               <div className="h-[360px] sm:h-[420px] rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800">
                 <OperatorRouteMap
                   operatorLocation={{
-                    latitude: trackingAssignment.operator?.current_latitude || 18.5204,
-                    longitude: trackingAssignment.operator?.current_longitude || 73.8567
+                    latitude: trackingAssignment.operator?.current_latitude,
+                    longitude: trackingAssignment.operator?.current_longitude
                   }}
                   pickupLocation={trackingAssignment.pickup}
                   destinationLocation={trackingAssignment.destination}
@@ -3814,7 +3827,7 @@ export default function FarmerDashboard() {
               <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl text-xs flex items-center justify-between text-slate-600 dark:text-slate-300">
                 <div className="flex items-center gap-2">
                   <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                  <span>Live GPS telemetry active. Coordinates refreshed automatically via operator handset.</span>
+                  <span>Showing the last location reported for this assignment. Use Refresh to request the latest server record; no continuous handset feed is implied.</span>
                 </div>
                 <button
                   onClick={() => handleOpenLiveTracking({ latest_assignment: { id: trackingAssignment.assignment_id } })}
@@ -3844,6 +3857,8 @@ export default function FarmerDashboard() {
         matchData={selectedReviewMatch}
         onConfirmBooking={handleConfirmDirectBooking}
         loading={validatingCart}
+        apiFetch={apiFetch}
+        farmLocation={farmerLocation}
       />
 
       {/* Voice Booking launcher */}
@@ -3858,8 +3873,18 @@ export default function FarmerDashboard() {
                         listings[0];
           
           if (match) {
-            setStartDate(parsedData.booking_date || '');
-            setEndDate(parsedData.booking_date || '');
+            const requestedStart = new Date(parsedData.booking_date || '');
+            const validStart = Number.isFinite(requestedStart.getTime()) ? requestedStart : new Date(Date.now() + 24 * 3600000);
+            validStart.setHours(8, 0, 0, 0);
+            const requestedEnd = new Date(validStart);
+            requestedEnd.setDate(requestedEnd.getDate() + 1);
+            const toDateInput = (value) => `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
+            setStartDate(toDateInput(validStart));
+            setEndDate(toDateInput(requestedEnd));
+            setBookingAcreage(Number(landSize) > 0 ? Number(landSize) : 2);
+            setBookingOperation(taskType || 'Land Preparation');
+            setBookingQuoteState({ requestKey: '', data: null, error: '' });
+            setAcceptedBookingQuoteId('');
             setNotes(`[Voice Booking Input] Location requested: ${parsedData.location || 'Coimbatore'}.`);
             setBookingListing(match);
           } else {

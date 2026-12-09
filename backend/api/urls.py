@@ -8,7 +8,7 @@ from .views import (
     register_view, resend_verification_code_view, verify_email_view, verify_otp_view, login_view, logout_view,
     forgot_password_view, reset_password_view, get_me_view,
     EquipmentListCreateView, EquipmentDetailView, verify_equipment_view, create_review_view,
-    BookingListCreateView, update_booking_status_view, booking_chat_view, notification_list_view,
+    BookingListCreateView, BookingBatchCreateView, update_booking_status_view, booking_chat_view, notification_list_view,
     SupportTicketListCreateView, update_ticket_status_view,
     ai_recommend_view, ai_predict_price_view, ai_voice_booking_view, ai_assistant_chat_view,
     farmer_dashboard_analytics, owner_dashboard_analytics, admin_dashboard_analytics,
@@ -73,6 +73,7 @@ urlpatterns = [
 
     # Bookings & Real-time Chat
     path('bookings/', BookingListCreateView.as_view(), name='bookings-list-create'),
+    path('bookings/batch/', BookingBatchCreateView.as_view(), name='bookings-batch-create'),
     path('bookings/<int:pk>/status/', update_booking_status_view, name='booking-status-update'),
     path('bookings/<int:pk>/messages/', booking_chat_view, name='booking-chat'),
     path('bookings/<int:pk>/damage/', booking_damage_detection_view, name='booking-damage-detection'),

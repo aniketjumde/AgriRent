@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 from django.contrib.auth import get_user_model
 from api.models import Equipment, Booking, Notification
@@ -81,7 +82,7 @@ class BookingLifecycleTestCase(TestCase):
         self.assertEqual(response.status_code, 403)
 
     def test_owner_approval_and_rejection(self):
-        start = datetime.now() + timedelta(days=3)
+        start = timezone.now() + timedelta(days=3)
         end = start + timedelta(hours=8)
         booking = Booking.objects.create(
             equipment=self.equipment,
@@ -99,7 +100,22 @@ class BookingLifecycleTestCase(TestCase):
         self.assertEqual(res.status_code, 200)
         booking.refresh_from_db()
         self.assertEqual(booking.status, 'Approved')
-        self.assertFalse(booking.equipment.is_available)
+        # A reservation is date-scoped; the listing remains generally available.
+        self.assertTrue(booking.equipment.is_available)
+        overlapping = self.client.post('/api/equipment/availability/', {
+            'equipment_id': self.equipment.id,
+            'start_date': start.isoformat(),
+            'end_date': end.isoformat(),
+        }, format='json')
+        self.assertEqual(overlapping.status_code, 200, overlapping.data)
+        self.assertFalse(overlapping.data['available'])
+        self.assertEqual(overlapping.data['conflict_count'], 1)
+        non_overlapping = self.client.post('/api/equipment/availability/', {
+            'equipment_id': self.equipment.id,
+            'start_date': (end + timedelta(hours=1)).isoformat(),
+            'end_date': (end + timedelta(hours=5)).isoformat(),
+        }, format='json')
+        self.assertTrue(non_overlapping.data['available'])
 
         # Farmer cannot reject, only owner/admin
         self.client.force_authenticate(user=self.farmer)
@@ -113,6 +129,12 @@ class BookingLifecycleTestCase(TestCase):
         self.assertEqual(booking.status, 'Cancelled')
         self.assertTrue(booking.equipment.is_available)
         self.assertEqual(booking.escrow_status, 'N/A')
+        released_slot = self.client.post('/api/equipment/availability/', {
+            'equipment_id': self.equipment.id,
+            'start_date': start.isoformat(),
+            'end_date': end.isoformat(),
+        }, format='json')
+        self.assertTrue(released_slot.data['available'])
 
     def test_step5_equipment_availability_endpoint(self):
         start = datetime.now() + timedelta(days=5)

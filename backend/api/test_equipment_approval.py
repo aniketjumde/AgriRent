@@ -54,6 +54,25 @@ class EquipmentApprovalWorkflowTests(TestCase):
         self.client.force_authenticate(user=owner or self.owner)
         return self.client.post('/api/equipment/', self.equipment_payload, format='json')
 
+    @staticmethod
+    def quote_payload(equipment_id, *, start=None, delivery_option='Pickup'):
+        start = start or (timezone.now() + timedelta(days=2))
+        end = start + timedelta(hours=4)
+        return {
+            'equipment_id': equipment_id,
+            'start_date': start.isoformat(),
+            'end_date': end.isoformat(),
+            'rental_type': 'hourly',
+            'duration': 4,
+            'acreage': 2,
+            'farming_operation': 'Land Preparation',
+            'requires_operator': False,
+            'delivery_option': delivery_option,
+            'farmer_lat': 18.5204,
+            'farmer_lng': 73.8567,
+            'farm_address': 'Pune Farm, Maharashtra',
+        }
+
     def test_owner_listing_is_persisted_pending_and_scoped_by_role(self):
         created = self.create_listing()
         self.assertEqual(created.status_code, status.HTTP_201_CREATED)
@@ -158,28 +177,35 @@ class EquipmentApprovalWorkflowTests(TestCase):
 
         nearby = self.client.get('/api/equipment/nearby/?lat=18.5204&lng=73.8567&radius=50')
         self.assertNotIn(listing_id, [item['id'] for item in nearby.data['results']])
+        rejected_quote_request = self.quote_payload(listing_id)
         self.assertEqual(
-            self.client.post('/api/pricing/quote/', {'equipment_id': listing_id}, format='json').status_code,
+            self.client.post('/api/pricing/quote/', rejected_quote_request, format='json').status_code,
             status.HTTP_404_NOT_FOUND,
         )
         self.assertEqual(
-            self.client.post('/api/cart/validate/', {'equipment_id': listing_id}, format='json').status_code,
+            self.client.post('/api/cart/validate/', {
+                'farmer_lat': rejected_quote_request['farmer_lat'],
+                'farmer_lng': rejected_quote_request['farmer_lng'],
+                'farm_address': rejected_quote_request['farm_address'],
+                'items': [rejected_quote_request],
+            }, format='json').status_code,
             status.HTTP_404_NOT_FOUND,
         )
         self.assertEqual(
             self.client.post('/api/equipment/availability/', {
                 'equipment_id': listing_id,
-                'start_date': timezone.now().isoformat(),
-                'end_date': (timezone.now() + timedelta(hours=2)).isoformat(),
+                'start_date': rejected_quote_request['start_date'],
+                'end_date': rejected_quote_request['end_date'],
             }, format='json').status_code,
             status.HTTP_404_NOT_FOUND,
         )
         booking = self.client.post('/api/bookings/', {
             'equipment': listing_id,
-            'start_date': (timezone.now() + timedelta(days=1)).isoformat(),
-            'end_date': (timezone.now() + timedelta(days=1, hours=4)).isoformat(),
+            'start_date': rejected_quote_request['start_date'],
+            'end_date': rejected_quote_request['end_date'],
         }, format='json')
-        self.assertEqual(booking.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(booking.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('quote_id', booking.data['error'])
 
     def test_owner_edit_resubmits_rejected_listing_for_review(self):
         created = self.create_listing()
@@ -254,18 +280,12 @@ class EquipmentApprovalWorkflowTests(TestCase):
         self.assertEqual(self.client.get(f'/api/equipment/{listing_id}/').status_code, status.HTTP_200_OK)
         nearby = self.client.get('/api/equipment/nearby/?lat=18.5204&lng=73.8567&radius=50')
         self.assertIn(listing_id, [item['id'] for item in nearby.data['results']])
-        self.assertEqual(
-            self.client.post('/api/pricing/quote/', {'equipment_id': listing_id}, format='json').status_code,
-            status.HTTP_200_OK,
-        )
-
-        start = timezone.now() + timedelta(days=1)
+        quote_request = self.quote_payload(listing_id, start=timezone.now() + timedelta(days=1))
+        quote = self.client.post('/api/pricing/quote/', quote_request, format='json')
+        self.assertEqual(quote.status_code, status.HTTP_200_OK, quote.data)
         booking = self.client.post('/api/bookings/', {
+            **quote_request,
             'equipment': listing_id,
-            'start_date': start.isoformat(),
-            'end_date': (start + timedelta(hours=4)).isoformat(),
-            'rental_type': 'hourly',
-            'duration': 4,
-            'delivery_option': 'Pickup',
+            'quote_id': quote.data['quote_id'],
         }, format='json')
-        self.assertEqual(booking.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(booking.status_code, status.HTTP_201_CREATED, booking.data)

@@ -148,9 +148,7 @@ class ReviewSerializer(serializers.ModelSerializer):
 
 class EquipmentSerializer(serializers.ModelSerializer):
     owner_name = serializers.CharField(source='owner.username', read_only=True)
-    owner_phone = serializers.CharField(source='owner.phone_number', read_only=True)
     owner_reliability = serializers.FloatField(source='owner.reliability_score', read_only=True)
-    owner_kyc_status = serializers.CharField(source='owner.aadhaar_kyc_status', read_only=True)
     reviews = ReviewSerializer(many=True, read_only=True)
     average_rating = serializers.SerializerMethodField()
 
@@ -159,11 +157,9 @@ class EquipmentSerializer(serializers.ModelSerializer):
         fields = (
             'id', 'title', 'category', 'description', 'rental_price_per_hour',
             'location_latitude', 'location_longitude', 'address', 'owner',
-            'owner_name', 'owner_phone', 'owner_reliability', 'owner_kyc_status',
+            'owner_name', 'owner_reliability',
             'image_url', 'is_available', 'is_verified', 'approval_status', 'rejection_reason',
-            'created_at', 'reviews', 'average_rating', 'service_history', 'maintenance_records', 'purchase_details',
-            'fuel_efficiency', 'breakdown_history', 'qr_code_data', 'sensor_temperature',
-            'sensor_vibration', 'sensor_oil_level', 'last_sensor_update'
+            'created_at', 'reviews', 'average_rating', 'fuel_efficiency'
         )
         read_only_fields = ('owner', 'is_verified', 'approval_status', 'rejection_reason')
 
@@ -175,6 +171,32 @@ class EquipmentSerializer(serializers.ModelSerializer):
 
 
 class JobStatusHistorySerializer(serializers.ModelSerializer):
+    operator_lat = serializers.SerializerMethodField()
+    operator_lng = serializers.SerializerMethodField()
+
+    def _location_is_shareable(self, obj):
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if not request or not user or not getattr(user, 'is_authenticated', False):
+            return False
+        assignment = obj.assignment
+        is_participant = (
+            user.role == 'Admin'
+            or (user.role == 'Farmer' and assignment.booking.farmer_id == user.id)
+            or (user.role == 'Owner' and assignment.booking.equipment.owner_id == user.id)
+            or (user.role == 'Operator' and assignment.operator.user_id == user.id)
+        )
+        return is_participant and assignment.status in {
+            'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED',
+            'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS', 'COMPLETED',
+        }
+
+    def get_operator_lat(self, obj):
+        return obj.operator_lat if self._location_is_shareable(obj) else None
+
+    def get_operator_lng(self, obj):
+        return obj.operator_lng if self._location_is_shareable(obj) else None
+
     class Meta:
         model = JobStatusHistory
         fields = ('id', 'assignment', 'from_status', 'to_status', 'recorded_at', 'operator_lat', 'operator_lng', 'note')
@@ -183,21 +205,70 @@ class JobStatusHistorySerializer(serializers.ModelSerializer):
 class OperatorJobAssignmentSerializer(serializers.ModelSerializer):
     operator_name = serializers.CharField(source='operator.full_name', read_only=True)
     operator_username = serializers.CharField(source='operator.user.username', read_only=True)
-    operator_phone = serializers.CharField(source='operator.phone', read_only=True)
+    operator_phone = serializers.SerializerMethodField()
     operator_rating = serializers.FloatField(source='operator.user.reliability_score', read_only=True)
+    current_operator_lat = serializers.SerializerMethodField()
+    current_operator_lng = serializers.SerializerMethodField()
+    destination_latitude = serializers.SerializerMethodField()
+    destination_longitude = serializers.SerializerMethodField()
+    destination_address = serializers.SerializerMethodField()
     
     # Nested booking and equipment info
     booking_id = serializers.IntegerField(source='booking.id', read_only=True)
     farmer_name = serializers.CharField(source='booking.farmer.username', read_only=True)
-    farmer_phone = serializers.CharField(source='booking.farmer.phone_number', read_only=True)
+    farmer_phone = serializers.SerializerMethodField()
     owner_name = serializers.CharField(source='booking.equipment.owner.username', read_only=True)
-    owner_phone = serializers.CharField(source='booking.equipment.owner.phone_number', read_only=True)
+    owner_phone = serializers.SerializerMethodField()
     machine_title = serializers.CharField(source='booking.equipment.title', read_only=True)
     machine_category = serializers.CharField(source='booking.equipment.category', read_only=True)
     machine_image = serializers.CharField(source='booking.equipment.image_url', read_only=True)
     start_date = serializers.DateTimeField(source='booking.start_date', read_only=True)
     end_date = serializers.DateTimeField(source='booking.end_date', read_only=True)
     status_history = JobStatusHistorySerializer(many=True, read_only=True)
+
+    CONTACT_SHARING_STATES = {
+        'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED',
+        'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS', 'COMPLETED',
+    }
+
+    def _request_user_is_participant(self, obj):
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if not request or not user or not getattr(user, 'is_authenticated', False):
+            return False
+        return (
+            user.role == 'Admin'
+            or (user.role == 'Farmer' and obj.booking.farmer_id == user.id)
+            or (user.role == 'Owner' and obj.booking.equipment.owner_id == user.id)
+            or (user.role == 'Operator' and obj.operator.user_id == user.id)
+        )
+
+    def _location_is_shareable(self, obj):
+        return self._request_user_is_participant(obj) and obj.status in self.CONTACT_SHARING_STATES
+
+    def get_operator_phone(self, obj):
+        return (obj.operator.phone or obj.operator.user.phone_number) if self._location_is_shareable(obj) else ''
+
+    def get_farmer_phone(self, obj):
+        return obj.booking.farmer.phone_number if self._location_is_shareable(obj) else ''
+
+    def get_owner_phone(self, obj):
+        return obj.booking.equipment.owner.phone_number if self._location_is_shareable(obj) else ''
+
+    def get_current_operator_lat(self, obj):
+        return float(obj.current_operator_lat) if self._location_is_shareable(obj) and obj.current_operator_lat is not None else None
+
+    def get_current_operator_lng(self, obj):
+        return float(obj.current_operator_lng) if self._location_is_shareable(obj) and obj.current_operator_lng is not None else None
+
+    def get_destination_latitude(self, obj):
+        return float(obj.destination_latitude) if self._location_is_shareable(obj) and obj.destination_latitude is not None else None
+
+    def get_destination_longitude(self, obj):
+        return float(obj.destination_longitude) if self._location_is_shareable(obj) and obj.destination_longitude is not None else None
+
+    def get_destination_address(self, obj):
+        return obj.destination_address if self._location_is_shareable(obj) else ''
 
     class Meta:
         model = OperatorJobAssignment
@@ -221,41 +292,99 @@ class OperatorJobAssignmentSerializer(serializers.ModelSerializer):
 class BookingSerializer(serializers.ModelSerializer):
     farmer_name = serializers.CharField(source='farmer.username', read_only=True)
     farmer_reliability = serializers.FloatField(source='farmer.reliability_score', read_only=True)
-    farmer_kyc_status = serializers.CharField(source='farmer.aadhaar_kyc_status', read_only=True)
     equipment_details = EquipmentSerializer(source='equipment', read_only=True)
     operator_assigned_name = serializers.CharField(source='operator_assigned.username', read_only=True, default='')
     latest_assignment = serializers.SerializerMethodField()
+    farm_latitude = serializers.SerializerMethodField()
+    farm_longitude = serializers.SerializerMethodField()
+    farm_address = serializers.SerializerMethodField()
+    quote_id = serializers.SerializerMethodField()
+    quote_expires_at = serializers.SerializerMethodField()
+    razorpay_order_id = serializers.SerializerMethodField()
+    razorpay_payment_id = serializers.SerializerMethodField()
 
     class Meta:
         model = Booking
         fields = (
             'id', 'equipment', 'equipment_details', 'farmer', 'farmer_name',
-            'farmer_reliability', 'farmer_kyc_status', 'start_date', 'end_date',
-            'status', 'total_cost', 'delivery_option', 'notes', 'created_at',
+            'farmer_reliability', 'start_date', 'end_date', 'farm_latitude', 'farm_longitude', 'farm_address',
+            'status', 'total_cost', 'delivery_option', 'notes', 'created_at', 'quote_id', 'quote_expires_at',
             'escrow_status', 'payment_status', 'razorpay_order_id', 'razorpay_payment_id', 'paid_at', 'micro_rental_shared', 'insurance_opt_in',
-            'insurance_claim_status', 'requires_operator', 'operator_assigned',
+            'insurance_claim_status', 'requires_operator', 'selected_operator_profile', 'operator_assigned',
             'operator_assigned_name', 'latest_assignment',
             'before_rental_image', 'after_rental_image',
             'damage_severity', 'damage_dispute_report', 'blockchain_contract_hash',
             'blockchain_ipfs_hash', 'carbon_saved_kg'
         )
-        read_only_fields = ('farmer', 'total_cost')
+        read_only_fields = ('farmer', 'total_cost', 'selected_operator_profile')
+
+    def _farm_location_is_shareable(self, obj):
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if not request or not user or not getattr(user, 'is_authenticated', False):
+            return False
+        if user.role == 'Admin':
+            return True
+        if user.role == 'Farmer':
+            return obj.farmer_id == user.id
+        if user.role == 'Owner':
+            return obj.equipment.owner_id == user.id
+        if user.role != 'Operator' or not obj.requires_operator:
+            return False
+        return obj.operator_assignments.filter(
+            operator__user=user,
+            status__in=OperatorJobAssignmentSerializer.CONTACT_SHARING_STATES,
+        ).exists()
+
+    def get_farm_latitude(self, obj):
+        return obj.farm_latitude if self._farm_location_is_shareable(obj) else None
+
+    def get_farm_longitude(self, obj):
+        return obj.farm_longitude if self._farm_location_is_shareable(obj) else None
+
+    def get_farm_address(self, obj):
+        return obj.farm_address if self._farm_location_is_shareable(obj) else ''
+
+    def _can_view_payment_provider_ids(self, obj):
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if not request or not user or not getattr(user, 'is_authenticated', False):
+            return False
+        return user.role == 'Admin' or (user.role == 'Farmer' and obj.farmer_id == user.id)
+
+    def get_razorpay_order_id(self, obj):
+        return obj.razorpay_order_id if self._can_view_payment_provider_ids(obj) else None
+
+    def get_razorpay_payment_id(self, obj):
+        return obj.razorpay_payment_id if self._can_view_payment_provider_ids(obj) else None
+
+    def get_quote_id(self, obj):
+        quote = getattr(obj, 'quote_snapshot', None)
+        return quote.quote_id if quote else None
+
+    def get_quote_expires_at(self, obj):
+        quote = getattr(obj, 'quote_snapshot', None)
+        return quote.expires_at if quote else None
 
     def get_latest_assignment(self, obj):
         latest = obj.operator_assignments.order_by('-requested_at').first()
-        if latest:
-            return {
-                'id': latest.id,
-                'status': latest.status,
-                'operator_name': latest.operator.full_name or latest.operator.user.username,
-                'operator_phone': latest.operator.phone or latest.operator.user.phone_number,
-                'current_operator_lat': float(latest.current_operator_lat),
-                'current_operator_lng': float(latest.current_operator_lng),
-                'estimated_arrival_minutes': latest.estimated_arrival_minutes,
-                'estimated_travel_distance_km': latest.estimated_travel_distance_km,
-                'compensation_amount': float(latest.compensation_amount)
-            }
-        return None
+        if not latest:
+            return None
+        assignment_serializer = OperatorJobAssignmentSerializer(context=self.context)
+        if not assignment_serializer._request_user_is_participant(latest):
+            return None
+        accepted = assignment_serializer._location_is_shareable(latest)
+        return {
+            'id': latest.id,
+            'status': latest.status,
+            'operator_name': latest.operator.full_name or latest.operator.user.username,
+            'operator_phone': (latest.operator.phone or latest.operator.user.phone_number) if accepted else '',
+            'current_operator_lat': float(latest.current_operator_lat) if accepted and latest.current_operator_lat is not None else None,
+            'current_operator_lng': float(latest.current_operator_lng) if accepted and latest.current_operator_lng is not None else None,
+            'estimated_arrival_minutes': latest.estimated_arrival_minutes,
+            'estimated_travel_distance_km': latest.estimated_travel_distance_km,
+            'compensation_amount': float(latest.compensation_amount) if accepted else None
+        }
 
 
 class MessageSerializer(serializers.ModelSerializer):
@@ -297,6 +426,37 @@ class RecommendationSerializer(serializers.ModelSerializer):
 class PaymentTransactionSerializer(serializers.ModelSerializer):
     farmer_name = serializers.CharField(source='farmer.username', read_only=True)
     equipment_title = serializers.CharField(source='booking.equipment.title', read_only=True)
+    razorpay_order_id = serializers.SerializerMethodField()
+    razorpay_payment_id = serializers.SerializerMethodField()
+    refund_id = serializers.SerializerMethodField()
+    refund_reason = serializers.SerializerMethodField()
+    error_code = serializers.SerializerMethodField()
+    error_description = serializers.SerializerMethodField()
+
+    def _can_view_provider_details(self, obj):
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if not request or not user or not getattr(user, 'is_authenticated', False):
+            return False
+        return user.role == 'Admin' or (user.role == 'Farmer' and obj.farmer_id == user.id)
+
+    def get_razorpay_order_id(self, obj):
+        return obj.razorpay_order_id if self._can_view_provider_details(obj) else None
+
+    def get_razorpay_payment_id(self, obj):
+        return obj.razorpay_payment_id if self._can_view_provider_details(obj) else None
+
+    def get_refund_id(self, obj):
+        return obj.refund_id if self._can_view_provider_details(obj) else None
+
+    def get_refund_reason(self, obj):
+        return obj.refund_reason if self._can_view_provider_details(obj) else None
+
+    def get_error_code(self, obj):
+        return obj.error_code if self._can_view_provider_details(obj) else None
+
+    def get_error_description(self, obj):
+        return obj.error_description if self._can_view_provider_details(obj) else None
 
     class Meta:
         model = PaymentTransaction

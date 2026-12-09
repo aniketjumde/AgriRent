@@ -1,63 +1,150 @@
-import React, { useState } from 'react';
-import { 
-  X, CheckCircle, ShieldCheck, UserCheck, Calendar, Clock, 
-  MapPin, AlertCircle, FileText, Sparkles, CreditCard, RefreshCw 
+import React, { useEffect, useState } from 'react';
+import {
+  X, ShieldCheck, UserCheck, Calendar, Clock, MapPin, Sparkles, CreditCard, RefreshCw
 } from 'lucide-react';
 
-export default function BookingReviewModal({ 
-  isOpen, 
-  onClose, 
-  matchData, 
-  onConfirmBooking, 
-  loading 
+export default function BookingReviewModal({
+  isOpen,
+  onClose,
+  matchData,
+  onConfirmBooking,
+  loading,
+  apiFetch,
+  farmLocation
 }) {
-  if (!isOpen || !matchData) return null;
-
-  const {
-    equipment,
-    operator,
-    match_metrics,
-    estimated_costs,
-    distance_km,
-    start_date,
-    end_date,
-    recommendation_reasons,
-    farming_operation,
-    duration_hours,
-    acreage
-  } = matchData;
+  const equipment = matchData?.equipment;
+  const operator = matchData?.operator;
+  const match_metrics = matchData?.match_metrics;
+  const estimated_costs = matchData?.estimated_costs;
+  const distance_km = matchData?.distance_km;
+  const start_date = matchData?.start_date;
+  const end_date = matchData?.end_date;
+  const farming_operation = matchData?.farming_operation;
+  const duration_hours = matchData?.duration_hours;
+  const acreage = matchData?.acreage;
+  const requiresOperator = Boolean(operator?.operator_id);
 
   const [deliveryOption, setDeliveryOption] = useState('Pickup');
   const [insuranceOptIn, setInsuranceOptIn] = useState(false);
-  const [acceptedTerms, setAcceptedTerms] = useState(true);
+  const [acceptedQuoteId, setAcceptedQuoteId] = useState('');
+  const [quoteState, setQuoteState] = useState({ requestKey: '', data: null, error: '' });
+  const [quoteVersion, setQuoteVersion] = useState(0);
+  const [expiredQuoteNotice, setExpiredQuoteNotice] = useState('');
 
-  // Recalculate local item totals based on modal toggles
-  const baseRate = estimated_costs?.base_rental || 0;
-  const opCharge = (operator && operator.operator_id) ? (estimated_costs?.operator_charges || 0) : 0;
-  const transportCharge = deliveryOption === 'Delivery' ? (estimated_costs?.transport_charges || 200) : 0;
-  const insuranceCharge = insuranceOptIn ? 150 : 0;
-  const subtotal = baseRate + opCharge + transportCharge + insuranceCharge;
-  const tax = Math.round(subtotal * 0.05);
-  const finalTotal = subtotal + tax;
+  const farmerLat = Number(farmLocation?.latitude);
+  const farmerLng = Number(farmLocation?.longitude);
+  const farmAddress = String(farmLocation?.address || '').trim();
+  const hasFarmCoordinates = farmLocation?.latitude !== null && farmLocation?.latitude !== undefined && String(farmLocation.latitude).trim() !== '' &&
+    farmLocation?.longitude !== null && farmLocation?.longitude !== undefined && String(farmLocation.longitude).trim() !== '';
+  const start = new Date(start_date);
+  const end = new Date(end_date);
+  let quoteInputError = '';
+  let quoteRequestBody = null;
+
+  if (isOpen && matchData && equipment?.id && apiFetch) {
+    if (!hasFarmCoordinates || !Number.isFinite(farmerLat) || farmerLat < -90 || farmerLat > 90 ||
+        !Number.isFinite(farmerLng) || farmerLng < -180 || farmerLng > 180) {
+      quoteInputError = 'Set a valid farm location before requesting a booking quote.';
+    } else if ((deliveryOption === 'Delivery' || requiresOperator) && !farmAddress) {
+      quoteInputError = 'Add your farm address before requesting delivery or an operator.';
+    } else if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end <= start) {
+      quoteInputError = 'Choose a valid future booking schedule before requesting a quote.';
+    } else {
+      const actualDuration = Math.round(((end.getTime() - start.getTime()) / 3600000) * 100) / 100;
+      quoteRequestBody = {
+        equipment_id: equipment.id,
+        start_date: start.toISOString(),
+        end_date: end.toISOString(),
+        rental_type: 'hourly',
+        duration: actualDuration,
+        acreage: acreage || 2,
+        farming_operation: farming_operation || 'Land Preparation',
+        requires_operator: requiresOperator,
+        delivery_option: deliveryOption,
+        insurance_opt_in: insuranceOptIn,
+        micro_rental_shared: false,
+        farmer_lat: farmerLat,
+        farmer_lng: farmerLng,
+        farm_address: farmAddress
+      };
+    }
+  }
+
+  const quoteRequestKey = quoteRequestBody
+    ? JSON.stringify({ requestBody: quoteRequestBody, version: quoteVersion })
+    : '';
+  const currentQuoteState = quoteState.requestKey === quoteRequestKey ? quoteState : null;
+  const quoteData = currentQuoteState?.data || null;
+  const quoteLoading = Boolean(quoteRequestKey && !currentQuoteState);
+  const quoteError = quoteInputError || currentQuoteState?.error || expiredQuoteNotice;
+
+  useEffect(() => {
+    if (!quoteRequestKey || !apiFetch) return undefined;
+    let active = true;
+    const { requestBody } = JSON.parse(quoteRequestKey);
+    apiFetch('/api/pricing/quote/', {
+      method: 'POST',
+      body: JSON.stringify(requestBody)
+    }).then((quote) => {
+      if (!active) return;
+      setQuoteState({
+        requestKey: quoteRequestKey,
+        data: quote,
+        error: quote?.is_available ? '' : quote?.conflict_message || 'This equipment is unavailable for the selected dates.'
+      });
+      setExpiredQuoteNotice('');
+    }).catch((error) => {
+      if (active) setQuoteState({ requestKey: quoteRequestKey, data: null, error: error.message || 'The server could not validate this quote.' });
+    });
+
+    return () => { active = false; };
+  }, [apiFetch, quoteRequestKey]);
+
+  const breakdown = quoteData?.pricing_breakdown || {};
+  const baseRate = Number(breakdown.raw_base_rental ?? estimated_costs?.base_rental ?? 0);
+  const opCharge = Number(breakdown.operator_charges ?? (requiresOperator ? estimated_costs?.operator_charges ?? 0 : 0));
+  const transportCharge = Number(breakdown.transport_charges ?? (deliveryOption === 'Delivery' ? estimated_costs?.transport_charges ?? 0 : 0));
+  const insuranceCharge = Number(breakdown.insurance_charges ?? (insuranceOptIn ? 150 : 0));
+  const tax = Number(breakdown.taxes_amount ?? Math.round((baseRate + opCharge + transportCharge + insuranceCharge) * 0.05));
+  const finalTotal = Number(breakdown.estimated_total ?? (baseRate + opCharge + transportCharge + insuranceCharge + tax));
+  const handleClose = () => {
+    setAcceptedQuoteId('');
+    onClose();
+  };
 
   const handleProceed = () => {
+    if (!quoteData?.quote_id || !quoteData.is_available || acceptedQuoteId !== quoteData.quote_id) return;
+    const quoteExpired = Boolean(quoteData?.quote_expires_at && new Date(quoteData.quote_expires_at).getTime() <= Date.now());
+    if (quoteExpired) {
+      setExpiredQuoteNotice('Quote expired. Requesting a fresh quote; review the updated price before confirming.');
+      setQuoteVersion(version => version + 1);
+      return;
+    }
+    setAcceptedQuoteId('');
     onConfirmBooking({
+      quote_id: quoteData.quote_id,
       equipment_id: equipment.id,
-      start_date,
-      end_date,
-      rental_type: 'hourly',
-      duration: duration_hours || 4.0,
-      acreage: acreage || 2.0,
-      farming_operation: farming_operation || 'Fieldwork',
+      start_date: quoteData.start_date || start_date,
+      end_date: quoteData.end_date || end_date,
+      rental_type: quoteData.rental_type || 'hourly',
+      duration: Number(quoteData.duration || duration_hours || 4),
+      acreage: quoteData.acreage ?? acreage ?? 2,
+      farming_operation: quoteData.farming_operation || farming_operation || 'Land Preparation',
       delivery_option: deliveryOption,
-      requires_operator: Boolean(operator && operator.operator_id),
-      operator_id: operator?.operator_id,
+      requires_operator: requiresOperator,
+      selected_operator_profile: requiresOperator ? operator.operator_id : null,
+      operator_id: requiresOperator ? operator.operator_id : null,
       insurance_opt_in: insuranceOptIn,
+      micro_rental_shared: false,
+      farmer_lat: Number(quoteData.farmer_location?.latitude ?? farmLocation?.latitude),
+      farmer_lng: Number(quoteData.farmer_location?.longitude ?? farmLocation?.longitude),
+      farm_address: String(farmLocation?.address || '').trim(),
       item_total: finalTotal,
-      estimated_cost: finalTotal,
       notes: `AI Match Score: ${match_metrics?.overall_score || 85}% | Operation: ${farming_operation || 'Fieldwork'}`
     });
   };
+
+  if (!isOpen || !matchData) return null;
 
   return (
     <div className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm animate-fade-in">
@@ -74,12 +161,12 @@ export default function BookingReviewModal({
                 Step 8: Booking Review & Pre-Authorization
               </span>
               <h2 className="text-base font-black text-slate-800 dark:text-white">
-                Confirm Equipment & Operator Selection
+                Review Equipment, Operator Request & Quote
               </h2>
             </div>
           </div>
           <button
-            onClick={onClose}
+            onClick={handleClose}
             className="p-2 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all"
           >
             <X className="w-5 h-5" />
@@ -184,11 +271,29 @@ export default function BookingReviewModal({
             </div>
           </div>
 
+          <div className="p-3 rounded-xl border border-blue-200 dark:border-blue-900/50 bg-blue-50/60 dark:bg-blue-950/20">
+            <div className="font-bold text-blue-800 dark:text-blue-300 flex items-center gap-1.5"><MapPin className="w-3.5 h-3.5" /> Farm service location</div>
+            <p className="mt-1 text-slate-600 dark:text-slate-400">{farmLocation?.address || 'Farm address not set'}</p>
+            <p className="mt-1 text-[10px] text-slate-500">{farmLocation?.latitude ?? '—'}, {farmLocation?.longitude ?? '—'} · Used for the validated delivery route and operator match.</p>
+          </div>
+
+          {quoteError && (
+            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-300">
+              {quoteError}
+            </div>
+          )}
+          {quoteData?.quote_expires_at && (
+            <p className="text-[10px] text-slate-500">
+              Server quote expires {new Date(quoteData.quote_expires_at).toLocaleTimeString()}.
+              {quoteLoading ? ' Refreshing price…' : ' Booking submission revalidates this quote.'}
+            </p>
+          )}
+
           {/* Insurance Protection Toggle */}
           <label className="flex items-center justify-between p-3.5 rounded-xl border border-purple-200 dark:border-purple-900/40 bg-purple-50/40 dark:bg-purple-950/20 cursor-pointer">
             <div>
-              <span className="font-bold text-slate-800 dark:text-white block">Agricultural Crop & Equipment Insurance</span>
-              <span className="text-slate-500 text-[11px]">Protects machinery against accidental breakdown and field hazards (₹150 flat)</span>
+              <span className="font-bold text-slate-800 dark:text-white block">Optional Equipment Insurance</span>
+              <span className="text-slate-500 text-[11px]">Insurance fee; coverage is subject to a separate policy confirmation.</span>
             </div>
             <input 
               type="checkbox"
@@ -227,21 +332,22 @@ export default function BookingReviewModal({
               <span className="font-semibold">₹{tax}</span>
             </div>
             <div className="flex justify-between items-center text-sm font-black text-slate-900 dark:text-white pt-2 border-t border-slate-200 dark:border-slate-800">
-              <span>Authoritative Total Payable:</span>
+              <span>{quoteData ? 'Server-quoted total:' : 'Estimated total:'}</span>
               <span className="text-base text-emerald-600 dark:text-emerald-400">₹{finalTotal}</span>
             </div>
           </div>
 
-          {/* Terms Agreement */}
+          {/* Explicit consent to this exact, current quote */}
           <label className="flex items-start gap-2.5 cursor-pointer pt-1">
-            <input 
+            <input
               type="checkbox"
-              checked={acceptedTerms}
-              onChange={(e) => setAcceptedTerms(e.target.checked)}
+              checked={Boolean(quoteData?.quote_id && acceptedQuoteId === quoteData.quote_id)}
+              onChange={(event) => setAcceptedQuoteId(event.target.checked ? quoteData?.quote_id || '' : '')}
+              disabled={!quoteData?.quote_id || !quoteData?.is_available || quoteLoading}
               className="w-4 h-4 mt-0.5 text-emerald-600 rounded"
             />
             <span className="text-[11px] text-slate-500 leading-tight">
-              I agree to the equipment rental terms. Payment will be held in secure escrow and only disbursed following field work completion.
+              I reviewed and accept this exact server-calculated total of ₹{finalTotal} for the displayed schedule. A changed or expired quote requires my review again. This submits a request for Owner approval; it does not collect payment or confirm insurance coverage, and operator assignment depends on dispatch availability.
             </span>
           </label>
         </div>
@@ -249,17 +355,17 @@ export default function BookingReviewModal({
         {/* Modal Footer Actions */}
         <div className="p-5 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center gap-3">
           <button
-            onClick={onClose}
+            onClick={handleClose}
             className="px-5 py-3 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition-all text-xs"
           >
             Back & Edit
           </button>
           <button
             onClick={handleProceed}
-            disabled={loading || !acceptedTerms}
+            disabled={loading || quoteLoading || !quoteData?.quote_id || !quoteData?.is_available || acceptedQuoteId !== quoteData?.quote_id}
             className="flex-1 py-3 px-6 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg transition-all"
           >
-            {loading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <CreditCard className="w-4 h-4" />}
+            {loading || quoteLoading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <CreditCard className="w-4 h-4" />}
             <span>Confirm & Submit Booking Request</span>
           </button>
         </div>

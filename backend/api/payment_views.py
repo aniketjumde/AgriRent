@@ -42,6 +42,8 @@ def get_razorpay_client():
         raise PaymentConfigurationError("Razorpay credentials are not configured.")
     if not key_id.startswith(("rzp_test_", "rzp_live_")):
         raise PaymentConfigurationError("The Razorpay key ID has an invalid format.")
+    if getattr(settings, 'AGRIRENT_TEST_MODE', False) and key_id.startswith('rzp_live_'):
+        raise PaymentConfigurationError("Live Razorpay credentials are disabled in test mode.")
 
     try:
         return razorpay.Client(auth=(key_id, key_secret))
@@ -68,6 +70,43 @@ def _to_paise(amount):
     return int(value * 100)
 
 
+def _booking_charge_components(booking):
+    """Read the server quote's exact charge split and verify it reconciles to the booking total."""
+    quote_snapshot = getattr(booking, 'quote_snapshot', None)
+    if quote_snapshot is None:
+        return {
+            'rental_charge': booking.total_cost,
+            'operator_charge': Decimal('0.00'),
+            'insurance_fee': Decimal('0.00'),
+            'delivery_fee': Decimal('0.00'),
+            'tax_amount': Decimal('0.00'),
+            'discount_amount': Decimal('0.00'),
+        }
+    breakdown = quote_snapshot.pricing_breakdown or {}
+
+    def money(key):
+        value = Decimal(str(breakdown.get(key, 0)))
+        if not value.is_finite():
+            raise ValueError('The stored quote contains an invalid charge component.')
+        return value.quantize(Decimal('0.01'))
+
+    components = {
+        'rental_charge': money('adjusted_rental'),
+        'operator_charge': money('operator_charges'),
+        'insurance_fee': money('insurance_charges'),
+        'delivery_fee': money('transport_charges'),
+        'tax_amount': money('taxes_amount'),
+        'discount_amount': money('total_discounts'),
+    }
+    reconciled = (
+        components['rental_charge'] + components['operator_charge'] + components['insurance_fee']
+        + components['delivery_fee'] + components['tax_amount'] - components['discount_amount']
+    ).quantize(Decimal('0.01'))
+    if reconciled != Decimal(str(booking.total_cost)).quantize(Decimal('0.01')):
+        raise ValueError('The stored quote breakdown does not reconcile to the booking total.')
+    return components
+
+
 def _payment_response(
     booking,
     payment,
@@ -77,12 +116,15 @@ def _payment_response(
     duplicate=False,
     duplicate_type="capture",
     response_status=200,
+    request=None,
 ):
     body = {
         "status": result,
         "message": message or "Payment status recorded.",
-        "booking": BookingSerializer(booking).data,
-        "transaction": PaymentTransactionSerializer(payment).data,
+        "booking": BookingSerializer(booking, context={"request": request} if request else {}).data,
+        "transaction": PaymentTransactionSerializer(
+            payment, context={"request": request} if request else {}
+        ).data,
     }
     if duplicate:
         body[f"duplicate_{duplicate_type}"] = True
@@ -237,11 +279,12 @@ def _record_capture(payment, booking, payment_id, signature=None):
         payment.razorpay_payment_id = payment_id
         if signature:
             payment.razorpay_signature = signature
-        payment.error_code = "DUPLICATE_CAPTURE" if is_duplicate else None
+        closed_booking = booking.status in {"Cancelled", "Rejected"}
+        payment.error_code = "DUPLICATE_CAPTURE" if is_duplicate else ('CAPTURE_AFTER_BOOKING_CLOSED' if closed_booking else None)
         payment.error_description = (
             "A second captured payment was reported for this booking; reconcile it with Razorpay."
-            if is_duplicate
-            else None
+            if is_duplicate else
+            ("Razorpay captured this payment after the booking closed; an automatic refund was requested." if closed_booking else None)
         )
         payment.save()
 
@@ -258,10 +301,12 @@ def _record_capture(payment, booking, payment_id, signature=None):
     booking.razorpay_order_id = payment.razorpay_order_id
     booking.razorpay_payment_id = payment_id
     booking.paid_at = timezone.now()
-    booking.escrow_status = "Held"
+    booking.escrow_status = resolve_booking_escrow_status(booking)
     # A captured payment does not itself approve or activate the booking.
     booking.save(update_fields=["payment_status", "razorpay_order_id", "razorpay_payment_id", "paid_at", "escrow_status"])
     _notify_payment_captured(booking, payment_id)
+    if closed_booking:
+        transaction.on_commit(lambda booking_id=booking.id: _auto_refund_closed_booking(booking_id))
     return payment, False, False
 
 
@@ -438,11 +483,11 @@ def _record_refund_webhook(refund_entity, event_type):
                 booking.razorpay_payment_id = remaining_capture.razorpay_payment_id
                 if not booking.paid_at:
                     booking.paid_at = remaining_capture.created_at
-                booking.escrow_status = "Held"
+                booking.escrow_status = resolve_booking_escrow_status(booking)
                 booking.save(update_fields=["payment_status", "razorpay_payment_id", "paid_at", "escrow_status"])
             else:
                 booking.payment_status = "Refunded"
-                booking.escrow_status = "Refunded"
+                booking.escrow_status = resolve_booking_escrow_status(booking)
                 booking.save(update_fields=["payment_status", "escrow_status"])
             return True
 
@@ -454,7 +499,7 @@ def _record_refund_webhook(refund_entity, event_type):
             payment.error_description = str(refund_entity.get("error_description") or "Razorpay could not process the refund.")[:2000]
             payment.save(update_fields=["status", "refund_id", "refund_amount", "error_code", "error_description", "updated_at"])
             booking.payment_status = "Captured"
-            booking.escrow_status = "Held"
+            booking.escrow_status = resolve_booking_escrow_status(booking)
             booking.save(update_fields=["payment_status", "escrow_status"])
             return True
     return False
@@ -495,11 +540,24 @@ def razorpay_create_order_view(request):
                 )
             if booking.status in {"Cancelled", "Rejected"}:
                 return Response({"error": "A cancelled or rejected booking cannot be paid."}, status=status.HTTP_409_CONFLICT)
+            if booking.status not in {"Approved", "Awaiting Dispatch", "In Transit", "Arrived"}:
+                return Response({"error": "Payment is available only after owner approval and before field service starts."}, status=status.HTTP_409_CONFLICT)
+            if booking.requires_operator:
+                accepted_assignment = booking.operator_assignments.filter(
+                    operator__user_id=booking.operator_assigned_id,
+                    status__in=[
+                        "ACCEPTED", "TRAVELLING_TO_PICKUP", "ARRIVED_AT_PICKUP",
+                        "MACHINE_COLLECTED", "TRAVELLING_TO_FARM", "ARRIVED_AT_FARM",
+                    ],
+                ).exists()
+                if not accepted_assignment or not booking.operator_assigned_id:
+                    return Response({"error": "The requested Operator must accept before payment."}, status=status.HTTP_409_CONFLICT)
 
             try:
                 amount_in_paise = _to_paise(booking.total_cost)
+                charge_components = _booking_charge_components(booking)
             except ValueError as exc:
-                return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+                return Response({"error": str(exc)}, status=status.HTTP_409_CONFLICT)
 
             payment = PaymentTransaction.objects.select_for_update().filter(
                 booking=booking,
@@ -580,7 +638,12 @@ def razorpay_create_order_view(request):
                 amount=booking.total_cost,
                 currency="INR",
                 status="Pending",
-                rental_charge=booking.total_cost,
+                rental_charge=charge_components['rental_charge'],
+                operator_charge=charge_components['operator_charge'],
+                insurance_fee=charge_components['insurance_fee'],
+                delivery_fee=charge_components['delivery_fee'],
+                tax_amount=charge_components['tax_amount'],
+                discount_amount=charge_components['discount_amount'],
                 receipt_number=receipt,
             )
             booking.razorpay_order_id = str(provider_order_id)
@@ -645,12 +708,12 @@ def razorpay_verify_payment_view(request):
                 if payment.error_code == "DUPLICATE_CAPTURE":
                     return _payment_response(
                         booking,
-                        payment,
+                        payment, request=request,
                         result="duplicate_capture",
                         message="This additional capture is already recorded and still requires reconciliation.",
                         duplicate=True,
                     )
-                return _payment_response(booking, payment, message="Payment was already recorded.")
+                return _payment_response(booking, payment, request=request, message="Payment was already recorded.")
             payment_pk = payment.pk
             expected_order_id = payment.razorpay_order_id
     except DatabaseError:
@@ -693,14 +756,14 @@ def razorpay_verify_payment_view(request):
                 if duplicate:
                     return _payment_response(
                         booking,
-                        payment,
+                        payment, request=request,
                         result="duplicate_capture",
                         message="Razorpay confirmed another capture for this booking. It was recorded for reconciliation.",
                         duplicate=True,
                     )
                 return _payment_response(
                     booking,
-                    payment,
+                    payment, request=request,
                     message="Payment captured and recorded." if not already_recorded else "Payment was already recorded.",
                 )
 
@@ -709,7 +772,7 @@ def razorpay_verify_payment_view(request):
                 if duplicate:
                     return _payment_response(
                         booking,
-                        payment,
+                        payment, request=request,
                         result="duplicate_authorization",
                         message="A separate Razorpay authorization was recorded for an already settled booking; reconcile it before any further payment action.",
                         duplicate=True,
@@ -717,7 +780,7 @@ def razorpay_verify_payment_view(request):
                     )
                 return _payment_response(
                     booking,
-                    payment,
+                    payment, request=request,
                     result="authorized",
                     message="Payment is authorized but not yet captured. Booking remains unpaid until capture is confirmed.",
                     response_status=status.HTTP_202_ACCEPTED,
@@ -734,27 +797,27 @@ def razorpay_verify_payment_view(request):
                 if payment.status == "Captured":
                     return _payment_response(
                         booking,
-                        payment,
+                        payment, request=request,
                         message="A delayed failure attempt did not downgrade the payment already captured.",
                     )
                 if payment.status == "Authorized":
                     return _payment_response(
                         booking,
-                        payment,
+                        payment, request=request,
                         result="authorized",
                         message="The payment remains authorized; a failure signal did not downgrade it.",
                         response_status=status.HTTP_202_ACCEPTED,
                     )
                 return _payment_response(
                     booking,
-                    payment,
+                    payment, request=request,
                     result="failed",
                     message="Razorpay confirmed that the payment failed. The booking was not marked paid." if changed else "Payment was already recorded as failed.",
                 )
 
             return _payment_response(
                 booking,
-                payment,
+                payment, request=request,
                 result="pending",
                 message="Razorpay has not captured this payment yet. The booking remains unpaid.",
                 response_status=status.HTTP_202_ACCEPTED,
@@ -798,7 +861,7 @@ def razorpay_payment_failed_view(request):
             )
             return _payment_response(
                 booking,
-                payment,
+                payment, request=request,
                 result="failed" if payment.status == "Failed" else payment.status.lower().replace(" ", "_"),
                 message="Payment failure recorded." if changed else "Payment state was already final; no downgrade was made.",
             )
@@ -843,7 +906,7 @@ def razorpay_cancel_payment_view(request):
                     booking.save(update_fields=["payment_status", "razorpay_payment_id", "paid_at", "escrow_status"])
             return _payment_response(
                 booking,
-                payment,
+                payment, request=request,
                 result=payment.status.lower().replace(" ", "_"),
                 message="Checkout cancellation recorded. The booking remains unchanged and unpaid.",
             )
@@ -861,23 +924,23 @@ def farmer_payment_history_view(request):
         transactions = PaymentTransaction.objects.filter(booking__equipment__owner=request.user).order_by("-created_at")
     elif request.user.role == "Operator":
         transactions = PaymentTransaction.objects.filter(booking__operator_assigned=request.user).order_by("-created_at")
-    else:
+    elif request.user.role == "Farmer":
         transactions = PaymentTransaction.objects.filter(farmer=request.user).order_by("-created_at")
+    else:
+        return Response({"error": "Unsupported account role."}, status=status.HTTP_403_FORBIDDEN)
 
-    return Response(PaymentTransactionSerializer(transactions, many=True).data)
+    return Response(PaymentTransactionSerializer(
+        transactions, many=True, context={"request": request}
+    ).data)
 
 
-@api_view(["POST"])
-@permission_classes([permissions.IsAuthenticated])
-def razorpay_refund_request_view(request, booking_id):
-    if not hasattr(request.data, "get"):
-        return Response({"error": "Invalid refund request body."}, status=status.HTTP_400_BAD_REQUEST)
+def _refund_booking(booking_id, actor_user, reason, *, system_initiated=False):
     try:
         client = get_razorpay_client()
     except PaymentConfigurationError:
         return _configuration_error_response()
 
-    reason = str(request.data.get("reason") or "Farmer requested booking cancellation refund.")[:500]
+    reason = str(reason or "Booking cancellation refund.")[:500]
     try:
         # Reserve the refund locally before the external request. If the gateway
         # times out after accepting it, a retry cannot accidentally issue another refund.
@@ -888,12 +951,14 @@ def razorpay_refund_request_view(request, booking_id):
                 razorpay_payment_id__isnull=False,
             ).order_by("-created_at", "-pk").first()
             try:
-                booking = Booking.objects.select_for_update().select_related("farmer", "equipment").get(pk=booking_id)
+                booking = Booking.objects.select_for_update().select_related("farmer", "equipment", "equipment__owner").get(pk=booking_id)
             except (Booking.DoesNotExist, ValueError, TypeError):
                 return Response({"error": "Booking not found."}, status=status.HTTP_404_NOT_FOUND)
 
-            if booking.farmer_id != request.user.id and request.user.role != "Admin":
+            if not system_initiated and booking.farmer_id != actor_user.id and booking.equipment.owner_id != actor_user.id and actor_user.role != "Admin":
                 return Response({"error": "Unauthorized to refund this booking."}, status=status.HTTP_403_FORBIDDEN)
+            if booking.status not in {"Cancelled", "Rejected"}:
+                return Response({"error": "A refund can only be requested after the booking is cancelled or rejected."}, status=status.HTTP_409_CONFLICT)
             if booking.payment_status == "Refunded":
                 existing_refund = booking.payment_transactions.filter(status="Refunded").order_by("-updated_at").first()
                 return Response({
@@ -1003,7 +1068,7 @@ def razorpay_refund_request_view(request, booking_id):
                 )[:2000]
                 payment.save(update_fields=["status", "refund_id", "error_code", "error_description", "updated_at"])
                 booking.payment_status = "Captured"
-                booking.escrow_status = "Held"
+                booking.escrow_status = resolve_booking_escrow_status(booking)
                 booking.save(update_fields=["payment_status", "escrow_status"])
                 return Response({
                     "status": "failed",
@@ -1051,6 +1116,29 @@ def razorpay_refund_request_view(request, booking_id):
     except DatabaseError:
         logger.exception("Could not persist refund response for booking %s", booking_id)
         return Response({"error": "Refund status could not be saved; it remains reserved for reconciliation."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+@api_view(["POST"])
+@permission_classes([permissions.IsAuthenticated])
+def razorpay_refund_request_view(request, booking_id):
+    if not hasattr(request.data, "get"):
+        return Response({"error": "Invalid refund request body."}, status=status.HTTP_400_BAD_REQUEST)
+    if request.user.role not in {"Farmer", "Owner", "Admin"}:
+        return Response({"error": "This account role cannot request booking refunds."}, status=status.HTTP_403_FORBIDDEN)
+    reason = str(request.data.get("reason") or "Farmer requested cancellation refund.")[:500]
+    return _refund_booking(booking_id, request.user, reason)
+
+
+def refund_cancelled_booking(booking_id, actor_user, reason="Booking cancelled", *, system_initiated=False):
+    """Internal cancellation hook; uses the same idempotent provider refund workflow."""
+    return _refund_booking(booking_id, actor_user, reason, system_initiated=system_initiated)
+
+
+def _auto_refund_closed_booking(booking_id):
+    booking = Booking.objects.select_related('farmer').filter(pk=booking_id).first()
+    if booking and booking.status in {'Cancelled', 'Rejected'} and booking.payment_status == 'Captured':
+        return _refund_booking(booking_id, booking.farmer, 'Late capture after booking cancellation')
+    return None
 
 
 @csrf_exempt

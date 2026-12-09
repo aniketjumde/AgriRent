@@ -328,10 +328,9 @@ export default function SmartBookingCart({
               <span>Subtotal ({cartItems.length} {cartItems.length === 1 ? 'equipment' : 'equipments'})</span>
               <span className="font-semibold">₹{calculateSubtotal()}</span>
             </div>
-            <div className="flex justify-between text-slate-500">
-              <span>Razorpay Escrow Security</span>
-              <span className="font-bold text-emerald-600">✓ 100% Guaranteed</span>
-            </div>
+            <p className="text-[10px] text-slate-500 text-center">
+              Payment is not collected in this cart. If approved, checkout is handled by Razorpay; AgriRent does not provide escrow or payout settlement.
+            </p>
             <div className="flex justify-between text-sm font-black text-slate-900 dark:text-white pt-2 border-t border-slate-200 dark:border-slate-800">
               <span>Estimated Total Payable</span>
               <span className="text-lg text-emerald-600 dark:text-emerald-400">₹{calculateSubtotal()}</span>

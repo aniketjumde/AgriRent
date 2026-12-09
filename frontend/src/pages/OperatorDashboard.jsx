@@ -10,6 +10,15 @@ import {
   Search, Filter, TrendingUp, Star, Map, AlertCircle
 } from 'lucide-react';
 
+const isLocalMockMode = (token) => {
+  if (String(token || '').startsWith('mock-')) return true;
+  try {
+    return localStorage.getItem('agrirent_use_mock_mode') === 'true';
+  } catch {
+    return false;
+  }
+};
+
 const STATUS_LABELS = {
   REQUESTED: { label: 'New Job Offer', color: 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 border-amber-300' },
   ACCEPTED: { label: 'Accepted — Ready', color: 'bg-blue-100 text-blue-800 dark:bg-blue-950/40 dark:text-blue-300 border-blue-300' },
@@ -25,8 +34,9 @@ const STATUS_LABELS = {
 };
 
 export default function OperatorDashboard() {
-  const { user, apiFetch } = useAuth();
+  const { user, apiFetch, token } = useAuth();
   const { t } = useLanguage();
+  const localMockMode = isLocalMockMode(token);
 
   // 9 Canonical Sidebar Sections
   const [activeSection, setActiveSection] = useState('dashboard');
@@ -48,7 +58,6 @@ export default function OperatorDashboard() {
   const [activeChatBooking, setActiveChatBooking] = useState(null);
   const [chatMessages, setChatMessages] = useState([]);
   const [newMessage, setNewMessage] = useState('');
-  const [nearbyOperators, setNearbyOperators] = useState([]);
   const [gpsPermissionNotice, setGpsPermissionNotice] = useState('');
 
   // Profile Edit Form State
@@ -65,23 +74,11 @@ export default function OperatorDashboard() {
   const [saveSuccessMsg, setSaveSuccessMsg] = useState('');
 
   // Fetch Dashboard & Profile
-  const fetchNearbyOperators = async (lat = 11.0168, lng = 76.9558) => {
-    try {
-      const nearby = await apiFetch(`/api/operator/nearby/?latitude=${lat}&longitude=${lng}`);
-      setNearbyOperators(nearby || []);
-    } catch (e) {
-      console.warn("Could not fetch nearby operators:", e);
-    }
-  };
-
   const loadDashboardData = async () => {
     try {
       const res = await apiFetch('/api/operator/dashboard/');
       setDashboardData(res);
       setProfile(res.profile);
-      if (res.profile) {
-        fetchNearbyOperators(res.profile.current_latitude, res.profile.current_longitude);
-      }
       if (res.profile) {
         setEditProfile({
           full_name: res.profile.full_name || user?.username || '',
@@ -133,9 +130,9 @@ export default function OperatorDashboard() {
     fetchTracking();
   }, [selectedJob?.id, selectedJob?.status]);
 
-  // Live GPS Simulation loop
+  // Explicitly simulated movement is available only in browser-local demo mode.
   useEffect(() => {
-    if (!gpsSimulating || !selectedJob || selectedJob.status === 'COMPLETED') return;
+    if (!localMockMode || !gpsSimulating || !selectedJob || selectedJob.status === 'COMPLETED') return;
 
     const timer = setInterval(async () => {
       try {
@@ -182,7 +179,7 @@ export default function OperatorDashboard() {
     }, 4000);
 
     return () => clearInterval(timer);
-  }, [gpsSimulating, selectedJob?.id, selectedJob?.status]);
+  }, [gpsSimulating, localMockMode, selectedJob?.id, selectedJob?.status]);
 
   // Toggle Online / Offline with real GPS Geolocation permission
   const handleToggleOnline = async () => {
@@ -208,37 +205,20 @@ export default function OperatorDashboard() {
                 })
               });
               setProfile(updated);
-              fetchNearbyOperators(lat, lng);
-              setGpsPermissionNotice('GPS signal acquired: Live location broadcast active.');
+              setGpsPermissionNotice('Fresh GPS fix received. The last reported coordinates are available to dispatch while you are online.');
               setTimeout(() => setGpsPermissionNotice(''), 4000);
             } catch (e) {
               alert("Failed to go online: " + e.message);
             }
           },
-          async (error) => {
+          (error) => {
             console.warn("Geolocation permission error or timeout:", error.message);
-            setGpsPermissionNotice("GPS hardware unavailable, using last-verified location coordinates.");
-            try {
-              const updated = await apiFetch('/api/operator/availability/', {
-                method: 'PATCH',
-                body: JSON.stringify({ is_online: true, is_available: true })
-              });
-              setProfile(updated);
-              fetchNearbyOperators(profile.current_latitude, profile.current_longitude);
-              setTimeout(() => setGpsPermissionNotice(''), 4000);
-            } catch (e) {
-              alert("Failed to go online: " + e.message);
-            }
+            setGpsPermissionNotice('Could not obtain a fresh GPS fix. You remain offline; enable location access and retry.');
           },
           { enableHighAccuracy: true, timeout: 7000, maximumAge: 10000 }
         );
       } else {
-        // Fallback
-        const updated = await apiFetch('/api/operator/availability/', {
-          method: 'PATCH',
-          body: JSON.stringify({ is_online: true, is_available: true })
-        });
-        setProfile(updated);
+        setGpsPermissionNotice('Geolocation is unavailable in this browser. You remain offline until a valid location can be reported.');
       }
     } else {
       // Operator goes Offline: stop advertising availability, stop location broadcast
@@ -398,7 +378,7 @@ export default function OperatorDashboard() {
     { id: 'active-tracking', label: 'Active Job & Live Tracking', icon: Navigation, badge: activeJobs.length > 0 ? 'Active' : null, live: activeJobs.length > 0 },
     { id: 'schedule', label: 'My Schedule', icon: Calendar, badge: upcomingJobs.length > 0 ? upcomingJobs.length : null },
     { id: 'history', label: 'Job History', icon: History, badge: null },
-    { id: 'earnings', label: 'Earnings & Performance', icon: DollarSign, badge: null },
+    { id: 'earnings', label: 'Compensation & Performance', icon: DollarSign, badge: null },
     { id: 'notifications', label: 'Notifications', icon: Bell, badge: notifications.length > 0 ? notifications.length : null },
     { id: 'settings', label: 'Settings', icon: Settings, badge: null },
   ];
@@ -572,8 +552,8 @@ export default function OperatorDashboard() {
                   </div>
                 </div>
 
-                {/* 5. Total Earnings */}
-                <div 
+                {/* 5. Payouts recorded by AgriRent */}
+                <div
                   onClick={() => setActiveSection('earnings')}
                   className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-4 cursor-pointer hover:shadow-md transition-all hover:scale-[1.02]"
                 >
@@ -581,8 +561,9 @@ export default function OperatorDashboard() {
                     <DollarSign className="w-6 h-6" />
                   </div>
                   <div>
-                    <span className="block text-[10px] text-slate-400 uppercase tracking-wider font-extrabold">Total Earnings</span>
-                    <strong className="text-xl sm:text-2xl text-slate-800 dark:text-white font-black">₹{summary.total_earnings || 0}</strong>
+                    <span className="block text-[10px] text-slate-400 uppercase tracking-wider font-extrabold">Payouts recorded</span>
+                    <strong className="text-xl sm:text-2xl text-slate-800 dark:text-white font-black">₹{summary.settled_earnings || 0}</strong>
+                    <span className="block text-[9px] text-slate-400">Payout integration unavailable</span>
                   </div>
                 </div>
 
@@ -655,7 +636,7 @@ export default function OperatorDashboard() {
                         <div>
                           <strong className="text-slate-800 dark:text-white font-black text-sm">{job.machine_title}</strong>
                           <p className="text-slate-500 dark:text-slate-400">
-                            Client: {job.farmer_name} • Distance: ~{job.estimated_travel_distance_km} km • Payout: <strong>₹{job.compensation_amount}</strong>
+                            Client: {job.farmer_name} • Distance: ~{job.estimated_travel_distance_km} km • Offered compensation: <strong>₹{job.compensation_amount}</strong> (not a payout)
                           </p>
                         </div>
                         <div className="flex items-center gap-2">
@@ -875,7 +856,7 @@ export default function OperatorDashboard() {
                           ⚡ Job #{job.id}
                         </span>
                         <span className="text-sm font-black text-purple-600">
-                          ₹{job.compensation_amount} Payout
+                          ₹{job.compensation_amount} Compensation offered
                         </span>
                       </div>
 
@@ -944,27 +925,31 @@ export default function OperatorDashboard() {
                       <div className="flex items-center gap-2">
                         <Navigation className="w-5 h-5 text-emerald-600" />
                         <h3 className="font-extrabold text-slate-800 dark:text-white text-base">
-                          Active Field Route & GPS Navigation
+                          Assigned Job Route & Last Reported Location
                         </h3>
                       </div>
-                      <button
-                        onClick={() => setGpsSimulating(!gpsSimulating)}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 ${
-                          gpsSimulating
-                            ? 'bg-emerald-600 text-white animate-pulse'
-                            : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        <Radio className="w-3.5 h-3.5" />
-                        {gpsSimulating ? 'GPS Ping Active' : 'Simulate GPS Movement'}
-                      </button>
+                      {localMockMode ? (
+                        <button
+                          onClick={() => setGpsSimulating(!gpsSimulating)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 ${
+                            gpsSimulating
+                              ? 'bg-emerald-600 text-white animate-pulse'
+                              : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          <Radio className="w-3.5 h-3.5" />
+                          {gpsSimulating ? 'Stop local demo movement' : 'Simulate movement (mock only)'}
+                        </button>
+                      ) : (
+                        <span className="text-[10px] text-slate-500">Simulation disabled; location is not continuously refreshed.</span>
+                      )}
                     </div>
 
                     <div className="h-[420px] rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800">
                       <OperatorRouteMap
                         operatorLocation={{
-                          latitude: selectedJob.current_operator_lat || profile?.current_latitude || 11.0250,
-                          longitude: selectedJob.current_operator_lng || profile?.current_longitude || 76.9620
+                          latitude: selectedJob.current_operator_lat,
+                          longitude: selectedJob.current_operator_lng
                         }}
                         pickupLocation={{
                           latitude: selectedJob.pickup_latitude,
@@ -978,7 +963,6 @@ export default function OperatorDashboard() {
                           address: selectedJob.destination_address,
                           farmer_name: selectedJob.farmer_name
                         }}
-                        nearbyOperators={nearbyOperators}
                         status={selectedJob.status}
                         isOnline={profile?.is_online !== false && profile?.is_available}
                       />
@@ -1156,7 +1140,7 @@ export default function OperatorDashboard() {
                         {selectedJob.status === 'COMPLETED' && (
                           <div className="p-3 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-500/30 rounded-xl text-center">
                             <CheckCircle2 className="w-5 h-5 text-emerald-600 mx-auto mb-1" />
-                            <span className="text-xs font-bold text-emerald-600">Job Complete. Payout ₹{selectedJob.compensation_amount} credited!</span>
+                            <span className="text-xs font-bold text-emerald-600">Job complete. Compensation ₹{selectedJob.compensation_amount} recorded; AgriRent payout settlement is not integrated.</span>
                           </div>
                         )}
                       </div>
@@ -1173,22 +1157,19 @@ export default function OperatorDashboard() {
                         Live Field GPS Radar & Standby Map
                       </h4>
                       <p className="text-xs text-slate-500">
-                        {profile?.is_online ? '● Broadcasting live coordinates to AI Dispatch Engine.' : '○ Offline — Switch Online to receive matching job requests.'}
+                        {profile?.is_online ? '● Last browser-reported location is shared for dispatch while you are online; continuous updates are not implied.' : '○ Offline — location is not available for matching.'}
                       </p>
                     </div>
-                    <span className="text-xs font-bold text-sky-600">
-                      {nearbyOperators.length} Nearby Operators Online
-                    </span>
+                    <span className="text-[10px] text-slate-500">Other operators' exact locations are not shown in this view.</span>
                   </div>
                   <div className="h-[400px] rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800">
                     <OperatorRouteMap
                       operatorLocation={{
-                        latitude: profile?.current_latitude || 11.0250,
-                        longitude: profile?.current_longitude || 76.9620
+                        latitude: profile?.current_latitude,
+                        longitude: profile?.current_longitude
                       }}
                       pickupLocation={null}
                       destinationLocation={null}
-                      nearbyOperators={nearbyOperators}
                       status="STANDBY"
                       isOnline={profile?.is_online !== false && profile?.is_available}
                     />
@@ -1331,21 +1312,21 @@ export default function OperatorDashboard() {
             <div className="space-y-6">
               <h3 className="text-base font-black text-slate-800 dark:text-white flex items-center gap-2">
                 <TrendingUp className="w-5 h-5 text-purple-600" />
-                Earnings & Field Performance Metrics
+                Compensation & Field Performance Metrics
               </h3>
 
               {/* Financial & Performance Stats Grid */}
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-1">
-                  <span className="text-[10px] uppercase font-bold text-slate-400">Total Earnings</span>
-                  <strong className="text-xl sm:text-2xl font-black text-purple-600 block">₹{summary.total_earnings || 0}</strong>
-                  <span className="text-[10px] text-slate-400">Settled via Escrow</span>
+                  <span className="text-[10px] uppercase font-bold text-slate-400">Payouts recorded</span>
+                  <strong className="text-xl sm:text-2xl font-black text-purple-600 block">₹{summary.settled_earnings || 0}</strong>
+                  <span className="text-[10px] text-slate-400">AgriRent payout integration unavailable</span>
                 </div>
 
                 <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-1">
-                  <span className="text-[10px] uppercase font-bold text-slate-400">Pending Payments</span>
-                  <strong className="text-xl sm:text-2xl font-black text-amber-500 block">₹{summary.pending_earnings || 0}</strong>
-                  <span className="text-[10px] text-slate-400">In-progress contracts</span>
+                  <span className="text-[10px] uppercase font-bold text-slate-400">Completed compensation (unsettled)</span>
+                  <strong className="text-xl sm:text-2xl font-black text-amber-500 block">₹{summary.completed_compensation_pending_settlement ?? summary.pending_earnings ?? 0}</strong>
+                  <span className="text-[10px] text-slate-400">Assigned amount; not a payment record</span>
                 </div>
 
                 <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-1">
@@ -1381,14 +1362,14 @@ export default function OperatorDashboard() {
                 </div>
               </div>
 
-              {/* Verified Mission Wage Ledger */}
+              {/* Compensation amounts are not payout records. */}
               <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-                <div className="flex justify-between items-center">
+                <div className="flex justify-between items-center gap-3">
                   <h4 className="font-extrabold text-sm text-slate-800 dark:text-white flex items-center gap-2">
-                    <span>💳</span> Operator Escrow Wage Disbursals
+                    <span>💳</span> Completed mission compensation
                   </h4>
-                  <span className="text-[10px] bg-purple-50 dark:bg-purple-950/30 text-purple-600 dark:text-purple-400 font-bold px-2.5 py-1 rounded-lg">
-                    Direct Deposit (UPI/NEFT)
+                  <span className="text-[10px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold px-2.5 py-1 rounded-lg">
+                    Payout integration unavailable
                   </span>
                 </div>
 
@@ -1400,14 +1381,14 @@ export default function OperatorDashboard() {
                         <span className="text-slate-400 block text-[10px]">Client: {job.farmer_name} • Mission #{job.id}</span>
                       </div>
                       <div className="text-right">
-                        <span className="text-sm font-black text-purple-600 dark:text-purple-400 block">+ ₹{job.compensation_amount}</span>
-                        <span className="text-[9px] font-bold text-emerald-600 uppercase">Settled</span>
+                        <span className="text-sm font-black text-purple-600 dark:text-purple-400 block">₹{job.compensation_amount}</span>
+                        <span className="text-[9px] font-bold text-slate-500 uppercase">No payout record</span>
                       </div>
                     </div>
                   ))}
 
                   {completedJobs.length === 0 && (
-                    <p className="text-xs text-slate-400 italic py-4 text-center">No completed mission wage settlements yet. Accept and fulfill jobs to receive automatic escrow payouts.</p>
+                    <p className="text-xs text-slate-400 italic py-4 text-center">Completed mission compensation will appear here; AgriRent does not issue automatic escrow or bank payouts.</p>
                   )}
                 </div>
               </div>

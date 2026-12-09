@@ -41,6 +41,7 @@ class OperatorModuleTests(TestCase):
             current_latitude=11.0168,
             current_longitude=76.9558,
             is_available=True,
+            is_online=True,
             current_work_status='Available',
             verification_status='Verified',
             hourly_compensation_rate=250.00
@@ -61,17 +62,53 @@ class OperatorModuleTests(TestCase):
             approval_status='Approved'
         )
 
-    def _create_payment_test_booking(self):
+    def _create_test_booking(self, *, start=None, end=None, requires_operator=False, delivery_option='Pickup', notes=''):
+        """Create bookings through the production quote flow using test-only data."""
         self.client.force_authenticate(user=self.farmer)
-        now = timezone.now()
-        response = self.client.post('/api/bookings/', {
+        start = start or (timezone.now() + timezone.timedelta(days=1))
+        end = end or (start + timezone.timedelta(hours=4))
+        duration = round((end - start).total_seconds() / 3600, 2)
+        quote_payload = {
+            'equipment_id': self.equipment.id,
+            'start_date': start.isoformat(),
+            'end_date': end.isoformat(),
+            'rental_type': 'hourly',
+            'duration': duration,
+            'acreage': 2.0,
+            'farming_operation': 'Land Preparation',
+            'requires_operator': requires_operator,
+            'delivery_option': delivery_option,
+            'insurance_opt_in': False,
+            'micro_rental_shared': False,
+            'farmer_lat': float(self.equipment.location_latitude),
+            'farmer_lng': float(self.equipment.location_longitude),
+            'farm_address': 'Test Farm, Coimbatore',
+        }
+        quote_response = self.client.post('/api/pricing/quote/', quote_payload, format='json')
+        self.assertEqual(quote_response.status_code, status.HTTP_200_OK, quote_response.data)
+        booking_payload = {
+            **quote_payload,
             'equipment': self.equipment.id,
-            'start_date': (now + timezone.timedelta(days=1)).isoformat(),
-            'end_date': (now + timezone.timedelta(days=2)).isoformat(),
-            'delivery_option': 'Pickup',
-        }, format='json')
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
-        return Booking.objects.get(pk=response.data['id'])
+            'quote_id': quote_response.data['quote_id'],
+            'notes': notes,
+        }
+        response = self.client.post('/api/bookings/', booking_payload, format='json')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        return response
+
+    def _create_payment_test_booking(self):
+        response = self._create_test_booking(
+            start=timezone.now() + timezone.timedelta(days=1),
+            end=timezone.now() + timezone.timedelta(days=2),
+        )
+        booking_id = response.data['id']
+        self.client.force_authenticate(user=self.owner)
+        approved = self.client.patch(
+            f'/api/bookings/{booking_id}/status/', {'status': 'Approved'}, format='json'
+        )
+        self.assertEqual(approved.status_code, status.HTTP_200_OK, approved.data)
+        self.client.force_authenticate(user=self.farmer)
+        return Booking.objects.get(pk=booking_id)
 
     def _create_payment_order(self, booking, order_id=None):
         amount = int(booking.total_cost * 100)
@@ -141,15 +178,13 @@ class OperatorModuleTests(TestCase):
         start = now + timezone.timedelta(days=1)
         end = now + timezone.timedelta(days=2)
 
-        booking_res = self.client.post('/api/bookings/', {
-            'equipment': self.equipment.id,
-            'start_date': start.isoformat(),
-            'end_date': end.isoformat(),
-            'delivery_option': 'Pickup',
-            'requires_operator': True,
-            'notes': 'Need skilled operator for 2 acres plowing'
-        }, format='json')
-        self.assertEqual(booking_res.status_code, status.HTTP_201_CREATED)
+        booking_res = self._create_test_booking(
+            start=start,
+            end=end,
+            delivery_option='Pickup',
+            requires_operator=True,
+            notes='Need skilled operator for 2 acres plowing',
+        )
         booking_id = booking_res.data['id']
         booking = Booking.objects.get(id=booking_id)
         self.assertTrue(booking.requires_operator)
@@ -203,6 +238,21 @@ class OperatorModuleTests(TestCase):
         step5 = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status': 'ARRIVED_AT_FARM'})
         self.assertEqual(step5.status_code, status.HTTP_200_OK)
 
+        # A provider-verified capture is required before an Operator can start service.
+        PaymentTransaction.objects.create(
+            booking=booking,
+            farmer=self.farmer,
+            razorpay_order_id=f'order_test_workflow_{booking.id}',
+            razorpay_payment_id=f'pay_test_workflow_{booking.id}',
+            amount=booking.total_cost,
+            status='Captured',
+        )
+        booking.payment_status = 'Captured'
+        booking.razorpay_order_id = f'order_test_workflow_{booking.id}'
+        booking.razorpay_payment_id = f'pay_test_workflow_{booking.id}'
+        booking.paid_at = timezone.now()
+        booking.save(update_fields=['payment_status', 'razorpay_order_id', 'razorpay_payment_id', 'paid_at'])
+
         # Step 4 -> IN_PROGRESS & COMPLETED
         step6 = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status': 'IN_PROGRESS'})
         self.assertEqual(step6.status_code, status.HTTP_200_OK)
@@ -251,23 +301,23 @@ class OperatorModuleTests(TestCase):
         self.assertEqual(nearby_res.data[0]['name'], 'Ramesh Kumar')
 
     def test_owner_request_operator_workflow(self):
-        # Farmer creates regular booking without operator
-        self.client.force_authenticate(user=self.farmer)
-        now = timezone.now()
-        b_res = self.client.post('/api/bookings/', {
-            'equipment': self.equipment.id,
-            'start_date': (now + timezone.timedelta(days=1)).isoformat(),
-            'end_date': (now + timezone.timedelta(days=2)).isoformat(),
-            'delivery_option': 'Pickup'
-        }, format='json')
+        # Farmer opts into operator assistance; approval automatically dispatches.
+        start = timezone.now() + timezone.timedelta(days=1)
+        b_res = self._create_test_booking(
+            start=start,
+            end=start + timezone.timedelta(hours=8),
+            requires_operator=True,
+        )
         b_id = b_res.data['id']
 
-        # Machine Owner approves and requests Operator assistance
         self.client.force_authenticate(user=self.owner)
-        self.client.patch(f'/api/bookings/{b_id}/status/', {'status': 'Approved'}, format='json')
+        approved = self.client.patch(f'/api/bookings/{b_id}/status/', {'status': 'Approved'}, format='json')
+        self.assertEqual(approved.status_code, status.HTTP_200_OK, approved.data)
+        assignment = OperatorJobAssignment.objects.get(booking_id=b_id, status='REQUESTED')
         req_res = self.client.post(f'/api/operator/request/{b_id}/')
-        self.assertEqual(req_res.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(req_res.data['status'], 'REQUESTED')
+        self.assertEqual(req_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(req_res.data['assignment']['status'], 'REQUESTED')
+        self.assertEqual(req_res.data['assignment']['id'], assignment.id)
 
     @override_settings(
         RAZORPAY_KEY_ID="rzp_test_unit_key",
@@ -277,16 +327,9 @@ class OperatorModuleTests(TestCase):
         # Create a booking and exercise the provider boundary with a Test-Mode-shaped
         # Razorpay response. No network request or real charge is made in this test.
         self.client.force_authenticate(user=self.farmer)
-        now = timezone.now()
-        b_res = self.client.post('/api/bookings/', {
-            'equipment': self.equipment.id,
-            'start_date': (now + timezone.timedelta(days=1)).isoformat(),
-            'end_date': (now + timezone.timedelta(days=2)).isoformat(),
-            'delivery_option': 'Pickup'
-        }, format='json')
-        self.assertEqual(b_res.status_code, status.HTTP_201_CREATED)
-        booking_id = b_res.data['id']
-        expected_amount = int(float(b_res.data['total_cost']) * 100)
+        booking = self._create_payment_test_booking()
+        booking_id = booking.id
+        expected_amount = int(float(booking.total_cost) * 100)
 
         gateway = type('FakeRazorpayClient', (), {})()
         gateway.order = type('FakeOrderResource', (), {
@@ -331,11 +374,11 @@ class OperatorModuleTests(TestCase):
         self.assertEqual(verify_res.status_code, status.HTTP_200_OK)
         self.assertEqual(verify_res.data['status'], 'success')
         self.assertEqual(verify_res.data['booking']['payment_status'], 'Captured')
-        self.assertEqual(verify_res.data['booking']['status'], 'Pending')
+        self.assertEqual(verify_res.data['booking']['status'], 'Approved')
         booking = Booking.objects.get(id=booking_id)
         self.assertEqual(booking.payment_status, 'Captured')
-        self.assertEqual(booking.status, 'Pending')
-        self.assertEqual(booking.escrow_status, 'Held')
+        self.assertEqual(booking.status, 'Approved')
+        self.assertEqual(booking.escrow_status, 'N/A')
 
         history_res = self.client.get('/api/payments/history/')
         self.assertEqual(history_res.status_code, status.HTTP_200_OK)
@@ -386,7 +429,7 @@ class OperatorModuleTests(TestCase):
         self.assertEqual(response.data['status'], 'failed')
         booking.refresh_from_db()
         payment = booking.payment_transactions.get()
-        self.assertEqual(booking.status, 'Pending')
+        self.assertEqual(booking.status, 'Approved')
         self.assertEqual(booking.payment_status, 'Failed')
         self.assertEqual(booking.escrow_status, 'N/A')
         self.assertIsNone(booking.paid_at)
@@ -410,17 +453,28 @@ class OperatorModuleTests(TestCase):
             }, format='json')
         self.assertEqual(verified.status_code, status.HTTP_200_OK)
 
-        cancelled = self.client.patch(
-            f'/api/bookings/{booking.id}/status/',
-            {'status': 'Cancelled'},
-            format='json',
-        )
-        self.assertEqual(cancelled.status_code, status.HTTP_200_OK)
+        gateway.payment.refund.return_value = {
+            'id': 'rfnd_cancel_pending123',
+            'amount': order['amount'],
+            'status': 'pending',
+        }
+        with patch('api.payment_views.get_razorpay_client', return_value=gateway):
+            cancelled = self.client.patch(
+                f'/api/bookings/{booking.id}/status/',
+                {'status': 'Cancelled'},
+                format='json',
+            )
+        self.assertEqual(cancelled.status_code, status.HTTP_200_OK, cancelled.data)
+        self.assertEqual(cancelled.data['refund']['http_status'], status.HTTP_202_ACCEPTED)
+        self.assertEqual(cancelled.data['refund']['status'], 'pending')
         booking.refresh_from_db()
         self.assertEqual(booking.status, 'Cancelled')
-        self.assertEqual(booking.payment_status, 'Captured')
-        self.assertEqual(booking.escrow_status, 'Held')
-        self.assertEqual(booking.payment_transactions.get().status, 'Captured')
+        self.assertEqual(booking.payment_status, 'Refund Pending')
+        self.assertEqual(booking.escrow_status, 'N/A')
+        payment = booking.payment_transactions.get()
+        self.assertEqual(payment.status, 'Refund Pending')
+        self.assertEqual(payment.refund_id, 'rfnd_cancel_pending123')
+        gateway.payment.refund.assert_called_once()
 
     @override_settings(RAZORPAY_KEY_ID="rzp_test_unit_key", RAZORPAY_KEY_SECRET="unit_test_secret")
     def test_razorpay_pending_payment_remains_unpaid(self):
@@ -443,7 +497,7 @@ class OperatorModuleTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
         self.assertEqual(response.data['status'], 'pending')
         booking.refresh_from_db()
-        self.assertEqual(booking.status, 'Pending')
+        self.assertEqual(booking.status, 'Approved')
         self.assertEqual(booking.payment_status, 'Pending')
         self.assertEqual(booking.escrow_status, 'N/A')
         self.assertEqual(booking.payment_transactions.get().status, 'Pending')
@@ -469,7 +523,7 @@ class OperatorModuleTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
         self.assertEqual(response.data['status'], 'authorized')
         booking.refresh_from_db()
-        self.assertEqual(booking.status, 'Pending')
+        self.assertEqual(booking.status, 'Approved')
         self.assertEqual(booking.payment_status, 'Authorized')
         self.assertEqual(booking.escrow_status, 'N/A')
         self.assertEqual(booking.payment_transactions.get().status, 'Authorized')
@@ -486,7 +540,7 @@ class OperatorModuleTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data['status'], 'cancelled')
         booking.refresh_from_db()
-        self.assertEqual(booking.status, 'Pending')
+        self.assertEqual(booking.status, 'Approved')
         self.assertEqual(booking.payment_status, 'Pending')
         self.assertEqual(booking.escrow_status, 'N/A')
         self.assertEqual(booking.payment_transactions.get().status, 'Cancelled')
@@ -624,7 +678,7 @@ class OperatorModuleTests(TestCase):
         self.assertEqual(duplicate.status_code, status.HTTP_200_OK)
         self.assertTrue(duplicate.data['already_recorded'])
         booking.refresh_from_db()
-        self.assertEqual(booking.status, 'Pending')
+        self.assertEqual(booking.status, 'Approved')
         self.assertEqual(booking.payment_status, 'Captured')
         self.assertEqual(booking.payment_transactions.filter(status='Captured').count(), 1)
 
@@ -656,9 +710,11 @@ class OperatorModuleTests(TestCase):
             'status': 'processed',
         }
         with patch('api.payment_views.get_razorpay_client', return_value=gateway):
-            refunded = self.client.post(f'/api/payments/refund/{booking.id}/', {
-                'reason': 'Test Mode refund',
-            }, format='json')
+            cancelled = self.client.patch(
+                f'/api/bookings/{booking.id}/status/',
+                {'status': 'Cancelled'},
+                format='json',
+            )
             refund_event = json.dumps({
                 'event': 'refund.processed',
                 'payload': {
@@ -682,17 +738,18 @@ class OperatorModuleTests(TestCase):
                 'reason': 'Repeated request',
             }, format='json')
 
-        self.assertEqual(refunded.status_code, status.HTTP_200_OK)
+        self.assertEqual(cancelled.status_code, status.HTTP_200_OK, cancelled.data)
+        self.assertEqual(cancelled.data['refund']['status'], 'success')
         self.assertEqual(webhook_response.status_code, status.HTTP_200_OK)
         self.assertEqual(webhook_response.data['status'], 'updated')
-        self.assertEqual(refunded.data['status'], 'success')
         self.assertEqual(repeated.status_code, status.HTTP_200_OK)
+        self.assertEqual(repeated.data['message'], 'This payment has already been refunded.')
         self.assertEqual(gateway.payment.refund.call_count, 1)
         booking.refresh_from_db()
         payment = booking.payment_transactions.get()
-        self.assertEqual(booking.status, 'Pending')
+        self.assertEqual(booking.status, 'Cancelled')
         self.assertEqual(booking.payment_status, 'Refunded')
-        self.assertEqual(booking.escrow_status, 'Refunded')
+        self.assertEqual(booking.escrow_status, 'N/A')
         self.assertEqual(payment.status, 'Refunded')
         self.assertEqual(payment.refund_id, 'rfnd_unit_123')
 
@@ -726,6 +783,7 @@ class OperatorModuleTests(TestCase):
         cart_payload = {
             'farmer_lat': 11.0168,
             'farmer_lng': 76.9558,
+            'farm_address': 'Test Farm, Coimbatore',
             'items': [{
                 'equipment_id': self.equipment.id,
                 'start_date': start,

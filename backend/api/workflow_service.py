@@ -1,164 +1,222 @@
-from datetime import datetime
-from django.utils import timezone
 from django.db import transaction
+from django.utils import timezone
 from rest_framework.exceptions import ValidationError, PermissionDenied
-from .models import Booking, Notification, OperatorJobAssignment, Equipment, PaymentTransaction
 
-# Strict 12-Step Booking State Machine
+from .models import Booking, Notification, OperatorJobAssignment, PaymentTransaction, JobStatusHistory
+
+
+ACTIVE_BOOKING_STATUSES = ('Pending', 'Approved', 'Awaiting Dispatch', 'In Transit', 'Arrived', 'In Progress')
+ACTIVE_ASSIGNMENT_STATUSES = (
+    'REQUESTED', 'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP',
+    'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS',
+)
 ALLOWED_STATUS_TRANSITIONS = {
     'Pending': ['Approved', 'Rejected', 'Cancelled'],
-    'Approved': ['Awaiting Dispatch', 'In Transit', 'In Progress', 'Cancelled', 'Rejected'],
+    'Approved': ['Awaiting Dispatch', 'In Transit', 'Cancelled', 'Rejected'],
     'Awaiting Dispatch': ['In Transit', 'Cancelled'],
     'In Transit': ['Arrived', 'Cancelled'],
     'Arrived': ['In Progress', 'Cancelled'],
-    'In Progress': ['Completed', 'Cancelled'],
+    'In Progress': ['Completed'],
     'Completed': ['Closed'],
     'Closed': [],
     'Rejected': [],
-    'Cancelled': []
+    'Cancelled': [],
 }
 
 
+class BookingTransitionError(ValidationError):
+    """A booking transition is structurally invalid or lacks required evidence."""
+
+
 def resolve_booking_escrow_status(booking, *, completed=False):
-    """Derive escrow display state from persisted gateway transactions, not lifecycle alone."""
-    payment_states = set(
-        PaymentTransaction.objects.filter(booking=booking).values_list('status', flat=True)
-    )
-    if 'Captured' in payment_states:
-        return 'Released' if completed else 'Held'
-    if payment_states.intersection({'Authorized', 'Refund Pending'}):
-        return 'Held'
-    if 'Refunded' in payment_states:
-        return 'Refunded'
+    """Return no escrow state: provider payment/refund states live on PaymentTransaction."""
     return 'N/A'
 
 
+def _has_verified_capture(booking):
+    return PaymentTransaction.objects.filter(
+        booking=booking,
+        status='Captured',
+    ).exclude(error_code='DUPLICATE_CAPTURE').exists()
+
+
+def _has_active_assignment(booking):
+    return booking.operator_assignments.filter(status__in=ACTIVE_ASSIGNMENT_STATUSES).exists()
+
+
+def _actor_is_operator(booking, actor_user):
+    if booking.operator_assigned_id == actor_user.id:
+        return True
+    profile = getattr(actor_user, 'operator_profile', None)
+    return bool(profile and booking.operator_assignments.filter(
+        operator=profile,
+        status__in=ACTIVE_ASSIGNMENT_STATUSES,
+    ).exists())
+
+
+def _release_operator_availability(profile):
+    # is_available is the operator's preference; schedule conflicts are checked
+    # against dated active assignments so non-overlapping work remains eligible.
+    if profile.job_assignments.filter(status__in=ACTIVE_ASSIGNMENT_STATUSES).exists():
+        profile.current_work_status = 'On Job'
+    else:
+        profile.current_work_status = 'Available' if profile.is_online and profile.is_available else 'Offline'
+    profile.save(update_fields=['current_work_status', 'updated_at'])
+
+
+def notify_parties(booking, new_status, actor_user, *, reason=''):
+    messages = {
+        'Approved': f"Booking #{booking.id} for {booking.equipment.title} was approved by the owner.",
+        'Rejected': f"Booking #{booking.id} for {booking.equipment.title} was rejected by the owner.",
+        'Cancelled': f"Booking #{booking.id} was cancelled. Payment/refund status: {booking.payment_status}.",
+        'Awaiting Dispatch': f"Booking #{booking.id} is awaiting operator dispatch/acceptance.",
+        'In Transit': f"Booking #{booking.id} and {booking.equipment.title} are in transit to the farm.",
+        'Arrived': f"Booking #{booking.id} has arrived at the farm destination.",
+        'In Progress': f"Field service started for Booking #{booking.id}.",
+        'Completed': f"Field service for Booking #{booking.id} is complete. Payment remains {booking.payment_status}; settlement is not inferred.",
+        'Closed': f"Booking #{booking.id} was closed by the Farmer/Owner.",
+    }
+    content = messages.get(new_status, f"Booking #{booking.id} status changed to {new_status}.")
+    if reason:
+        content += f" Reason: {reason[:200]}"
+    recipients = {booking.farmer, booking.equipment.owner}
+    if booking.operator_assigned_id:
+        recipients.add(booking.operator_assigned)
+    for recipient in recipients:
+        if recipient and recipient.pk != actor_user.pk:
+            Notification.objects.create(user=recipient, content=content)
+
+
 def transition_booking_status(booking, new_status, actor_user, reason=''):
-    """
-    Enforces strict 12-step state machine transitions and permissions:
-    Pending -> Approved -> Awaiting Dispatch -> In Transit -> Arrived -> In Progress -> Completed -> Closed
-    """
-    # 1. RBAC Permission Checks first
-    is_owner = (booking.equipment.owner == actor_user)
-    is_farmer = (booking.farmer == actor_user)
-    is_operator = (booking.operator_assigned == actor_user) or (
-        hasattr(actor_user, 'operator_profile') and 
-        booking.operator_assignments.filter(operator=actor_user.operator_profile, status__in=['ACCEPTED', 'IN_PROGRESS', 'ARRIVED_AT_FARM']).exists()
-    )
-    is_admin = (actor_user.role == 'Admin')
-
-    if new_status in ['Approved', 'Rejected']:
-        if not (is_owner or is_admin):
-            raise PermissionDenied("Only the equipment owner or Admin can approve/reject bookings.")
-
-    elif new_status == 'Cancelled':
-        if not (is_farmer or is_owner or is_admin):
-            raise PermissionDenied("Unauthorized cancellation.")
-        if booking.status in ['Completed', 'Closed']:
-            raise ValidationError(f"Cannot cancel a booking that is already '{booking.status}'.")
-
-    elif new_status in ['Awaiting Dispatch', 'In Transit', 'Arrived']:
-        if not (is_owner or is_operator or is_admin):
-            raise PermissionDenied("Only the equipment owner, assigned operator, or Admin can update delivery/arrival tracking.")
-
-    elif new_status == 'In Progress':
-        if not (is_operator or is_owner or is_farmer or is_admin):
-            raise PermissionDenied("Unauthorized to start fieldwork on this booking.")
-
-    elif new_status == 'Completed':
-        if not (is_operator or is_owner or is_farmer or is_admin):
-            raise PermissionDenied("Unauthorized to complete this booking.")
-
-    elif new_status == 'Closed':
-        if not (is_farmer or is_owner or is_admin):
-            raise PermissionDenied("Only farmer, owner, or admin can close the completed booking.")
-
-    # 2. State sequence transition check
-    current_status = booking.status
-    allowed_next = ALLOWED_STATUS_TRANSITIONS.get(current_status, [])
-
-    if new_status not in allowed_next:
-        raise ValidationError(
-            f"Invalid transition from '{current_status}' to '{new_status}'. Permitted: {allowed_next}"
-        )
-
-    now = timezone.now()
+    """Lock and apply one authorized booking transition and its local side effects."""
+    if not isinstance(new_status, str) or not new_status:
+        raise BookingTransitionError('Field status is required.')
 
     with transaction.atomic():
-        # Append audit trail note (maintaining backward-compatible tag)
-        audit_entry = f" [Status Transition] {current_status} -> {new_status} at {now.isoformat()} by {actor_user.username} ({actor_user.role})"
+        locked = Booking.objects.select_for_update().select_related(
+            'equipment', 'equipment__owner', 'farmer', 'operator_assigned', 'selected_operator_profile'
+        ).get(pk=booking.pk)
+        owner = locked.equipment.owner_id == actor_user.id
+        farmer = locked.farmer_id == actor_user.id
+        operator = _actor_is_operator(locked, actor_user)
+        admin = actor_user.role == 'Admin'
+
+        if new_status in {'Approved', 'Rejected'} and not (owner or admin):
+            raise PermissionDenied('Only the equipment owner or Admin can approve/reject bookings.')
+        if new_status == 'Cancelled':
+            if not (farmer or owner or admin):
+                raise PermissionDenied('Only the Farmer, equipment Owner, or Admin can cancel this booking.')
+            if locked.status in {'In Progress', 'Completed', 'Closed'}:
+                raise BookingTransitionError('A booking cannot be cancelled after field service has started.')
+        elif new_status == 'Awaiting Dispatch':
+            raise PermissionDenied('Awaiting Dispatch is set by the dispatch workflow, not by a direct status request.')
+        elif new_status in {'In Transit', 'Arrived'}:
+            if locked.requires_operator:
+                raise PermissionDenied('Operator-assisted delivery milestones must be updated through the assigned Operator job.')
+            if not (owner or admin):
+                raise PermissionDenied('Only the equipment Owner or Admin can update equipment-only delivery status.')
+        elif new_status == 'In Progress':
+            if locked.requires_operator:
+                if not (operator or admin):
+                    raise PermissionDenied('Only the assigned Operator can start an operator-required service.')
+                if not locked.operator_assignments.filter(status='IN_PROGRESS').exists() and not admin:
+                    raise BookingTransitionError('The operator assignment must be at IN_PROGRESS before service starts.')
+            elif not (owner or farmer or admin):
+                raise PermissionDenied('Only the booking Farmer, equipment Owner, or Admin can start service.')
+            if not _has_verified_capture(locked):
+                raise BookingTransitionError('A verified captured payment is required before service can start.')
+        elif new_status == 'Completed':
+            if locked.requires_operator:
+                if not (operator or admin):
+                    raise PermissionDenied('Only the assigned Operator can complete an operator-required service.')
+                if not locked.operator_assignments.filter(status='COMPLETED').exists() and not admin:
+                    raise BookingTransitionError('The operator assignment must be COMPLETED before the booking can complete.')
+            elif not (owner or farmer or admin):
+                raise PermissionDenied('Only the booking Farmer, equipment Owner, or Admin can complete service.')
+            if locked.status != 'In Progress':
+                raise BookingTransitionError('Service must be in progress before it can be completed.')
+        elif new_status == 'Closed':
+            if not (farmer or owner or admin):
+                raise PermissionDenied('Only the Farmer, equipment Owner, or Admin can close a completed booking.')
+
+        current_status = locked.status
+        allowed_next = ALLOWED_STATUS_TRANSITIONS.get(current_status, [])
+        if new_status not in allowed_next:
+            raise BookingTransitionError(
+                f"Invalid transition from '{current_status}' to '{new_status}'. Permitted: {allowed_next}"
+            )
+        if locked.requires_operator and new_status in {'In Transit', 'Arrived'}:
+            if not locked.operator_assignments.filter(status__in=ACTIVE_ASSIGNMENT_STATUSES).exists():
+                raise BookingTransitionError('An active operator assignment is required for this delivery milestone.')
+
+        now = timezone.now()
+        audit = f" [Status Transition] {current_status} -> {new_status} at {now.isoformat()} by {actor_user.username} ({actor_user.role})"
         if reason:
-            audit_entry += f" | Reason: {reason}"
-        booking.notes = (booking.notes or '') + audit_entry
+            audit += f" | Reason: {str(reason)[:500]}"
+        locked.notes = ((locked.notes or '') + audit)[-12000:]
+        locked.status = new_status
+        locked.escrow_status = resolve_booking_escrow_status(locked, completed=new_status in {'Completed', 'Closed'})
+        locked.save(update_fields=['status', 'notes', 'escrow_status'])
 
-        booking.status = new_status
-
-        # Payment state is separate from booking state. Escrow labels are derived
-        # from persisted provider transactions, never inferred from lifecycle alone.
-        if new_status in ['Completed', 'Closed']:
-            booking.escrow_status = resolve_booking_escrow_status(booking, completed=True)
-            booking.equipment.is_available = True
-            booking.equipment.save()
-
-        elif new_status in ['Rejected', 'Cancelled']:
-            PaymentTransaction.objects.filter(
-                booking=booking,
-                status='Pending'
-            ).update(
+        if new_status in {'Rejected', 'Cancelled'}:
+            PaymentTransaction.objects.filter(booking=locked, status='Pending').update(
                 status='Cancelled',
                 error_code='BOOKING_CLOSED_BEFORE_PAYMENT',
                 error_description='The booking was closed before payment was confirmed.',
                 updated_at=now,
             )
-            # A real capture remains held until Razorpay confirms a refund.
-            booking.escrow_status = resolve_booking_escrow_status(booking)
-            booking.equipment.is_available = True
-            booking.equipment.save()
+            for assignment in locked.operator_assignments.select_for_update().filter(status__in=ACTIVE_ASSIGNMENT_STATUSES):
+                old_assignment_status = assignment.status
+                assignment.status = 'CANCELLED'
+                assignment.cancelled_at = now
+                assignment.status_notes = f"Booking {new_status.lower()} by {actor_user.username}."
+                assignment.save(update_fields=['status', 'cancelled_at', 'status_notes'])
+                JobStatusHistory.objects.create(
+                    assignment=assignment,
+                    from_status=old_assignment_status,
+                    to_status='CANCELLED',
+                    note=assignment.status_notes,
+                )
+                _release_operator_availability(assignment.operator)
+            locked.escrow_status = resolve_booking_escrow_status(locked)
+            locked.save(update_fields=['escrow_status'])
 
-        elif new_status == 'Approved':
-            booking.equipment.is_available = False
-            booking.equipment.save()
-
-        booking.save()
-
-        # Idempotent notifications
-        notify_parties(booking, new_status, actor_user)
-
-    return booking
+        notify_parties(locked, new_status, actor_user, reason=reason)
+        return locked
 
 
-def notify_parties(booking, new_status, actor_user):
-    """
-    Step 9 & 11: Idempotently notifies all relevant parties (Farmer, Owner, Operator).
-    """
-    farmer = booking.farmer
-    owner = booking.equipment.owner
-    operator_user = booking.operator_assigned
-
-    msg_map = {
-        'Approved': f"Booking #{booking.id} for {booking.equipment.title} has been APPROVED by owner.",
-        'Rejected': f"Booking #{booking.id} for {booking.equipment.title} was declined by owner.",
-        'Cancelled': f"Booking #{booking.id} has been cancelled.",
-        'Awaiting Dispatch': f"Equipment {booking.equipment.title} is queued and awaiting dispatch.",
-        'In Transit': f"Equipment {booking.equipment.title} is now IN TRANSIT to your farm location.",
-        'Arrived': f"Equipment {booking.equipment.title} has ARRIVED at the farm destination.",
-        'In Progress': f"Farming fieldwork has commenced for Booking #{booking.id}.",
-        'Completed': f"Farming work COMPLETED for Booking #{booking.id}. Escrow funds marked for payout.",
-        'Closed': f"Booking #{booking.id} is officially CLOSED. Equipment released for future reservations."
+def sync_booking_status_from_assignment(assignment, target_status, actor_user):
+    """Map an operator job milestone into its single canonical Booking lifecycle."""
+    booking = Booking.objects.select_for_update().select_related('equipment', 'equipment__owner', 'farmer').get(
+        pk=assignment.booking_id
+    )
+    status_map = {
+        'ACCEPTED': 'Awaiting Dispatch',
+        'TRAVELLING_TO_PICKUP': 'Awaiting Dispatch',
+        'ARRIVED_AT_PICKUP': 'Awaiting Dispatch',
+        'MACHINE_COLLECTED': 'In Transit',
+        'TRAVELLING_TO_FARM': 'In Transit',
+        'ARRIVED_AT_FARM': 'Arrived',
+        'IN_PROGRESS': 'In Progress',
+        'COMPLETED': 'Completed',
+        'CANCELLED': 'Cancelled',
     }
-
-    content = msg_map.get(new_status, f"Booking #{booking.id} status updated to: {new_status}.")
-
-    recipients = set()
-    if actor_user != farmer:
-        recipients.add(farmer)
-    if actor_user != owner:
-        recipients.add(owner)
-    if operator_user and actor_user != operator_user:
-        recipients.add(operator_user)
-
-    for recipient in recipients:
-        Notification.objects.create(
-            user=recipient,
-            content=content
+    next_status = status_map.get(target_status)
+    if not next_status or next_status == booking.status:
+        return booking
+    if next_status not in ALLOWED_STATUS_TRANSITIONS.get(booking.status, []):
+        raise BookingTransitionError(
+            f"Operator milestone {target_status} cannot transition booking from '{booking.status}' to '{next_status}'."
         )
+    if next_status == 'In Progress' and not _has_verified_capture(booking):
+        raise BookingTransitionError('A verified captured payment is required before service can start.')
+    if next_status == 'Completed' and not _has_verified_capture(booking):
+        raise BookingTransitionError('A verified captured payment is required before service can complete.')
+    old_status = booking.status
+    booking.status = next_status
+    booking.escrow_status = resolve_booking_escrow_status(booking, completed=next_status in {'Completed', 'Closed'})
+    audit = f" [Status Transition] {old_status} -> {next_status} at {timezone.now().isoformat()} by {actor_user.username} ({actor_user.role})"
+    booking.notes = ((booking.notes or '') + audit)[-12000:]
+    booking.save(update_fields=['status', 'escrow_status', 'notes'])
+    notify_parties(booking, next_status, actor_user)
+    return booking

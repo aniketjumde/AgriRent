@@ -40,7 +40,7 @@ def check_equipment_schedule_availability(equipment, start_dt, end_dt):
 
     overlapping = Booking.objects.filter(
         equipment=equipment,
-        status__in=['Pending', 'Approved', 'In Progress'],
+        status__in=['Pending', 'Approved', 'Awaiting Dispatch', 'In Transit', 'Arrived', 'In Progress'],
         start_date__lt=end_dt,
         end_date__gt=start_dt
     ).select_related('farmer')
@@ -83,23 +83,21 @@ def find_and_rank_equipment_and_operators(
     w = weights or DEFAULT_TASK_WEIGHTS
     now = timezone.now()
 
-    # Parse schedule
-    start_dt = None
-    end_dt = None
-    if start_date_str and end_date_str:
-        try:
-            start_dt = datetime.fromisoformat(str(start_date_str).replace('Z', '+00:00'))
-            end_dt = datetime.fromisoformat(str(end_date_str).replace('Z', '+00:00'))
-            if timezone.is_naive(start_dt):
-                start_dt = timezone.make_aware(start_dt)
-            if timezone.is_naive(end_dt):
-                end_dt = timezone.make_aware(end_dt)
-        except Exception:
-            start_dt = now + timezone.timedelta(hours=2)
-            end_dt = start_dt + timezone.timedelta(hours=float(duration_hours or 4.0))
-    else:
-        start_dt = now + timezone.timedelta(hours=2)
-        end_dt = start_dt + timezone.timedelta(hours=float(duration_hours or 4.0))
+    # Parse and validate the requested reservation window. A matching result must
+    # be based on a real future slot; malformed dates never fall back silently.
+    if not start_date_str or not end_date_str:
+        raise ValueError('start_date and end_date are required for schedule matching.')
+    try:
+        start_dt = datetime.fromisoformat(str(start_date_str).replace('Z', '+00:00'))
+        end_dt = datetime.fromisoformat(str(end_date_str).replace('Z', '+00:00'))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError('start_date and end_date must be valid ISO-8601 datetimes.') from exc
+    if timezone.is_naive(start_dt):
+        start_dt = timezone.make_aware(start_dt)
+    if timezone.is_naive(end_dt):
+        end_dt = timezone.make_aware(end_dt)
+    if start_dt <= now or end_dt <= start_dt:
+        raise ValueError('A future start_date and end_date after start_date are required.')
 
     # Base candidate pool from actual database
     queryset = Equipment.objects.select_related('owner').filter(
@@ -147,13 +145,16 @@ def find_and_rank_equipment_and_operators(
             verification_status='Verified',
             is_available=True,
             is_online=True,
-            user__is_active=True
+            current_latitude__isnull=False,
+            current_longitude__isnull=False,
+            user__is_active=True,
+            user__role='Operator'
         )
         for op in ops:
             # Check for overlapping busy jobs
             busy = OperatorJobAssignment.objects.filter(
                 operator=op,
-                status__in=['ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 
+                status__in=['REQUESTED', 'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP',
                             'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS']
             ).filter(
                 Q(booking__start_date__lt=end_dt, booking__end_date__gt=start_dt)
@@ -200,19 +201,25 @@ def find_and_rank_equipment_and_operators(
             for op in operator_candidates:
                 # Does operator support this machine category?
                 supported = op.supported_machinery or []
-                mach_match = (equip.category in supported) or (len(supported) == 0)
+                mach_match = equip.category in supported
+                if not mach_match:
+                    continue
                 
                 # Distance from operator to equipment pickup point
                 op_dist = haversine_distance(
                     float(op.current_latitude), float(op.current_longitude),
                     float(equip.location_latitude), float(equip.location_longitude)
                 )
+                machine_to_farm_km = haversine_distance(
+                    float(equip.location_latitude), float(equip.location_longitude),
+                    farmer_lat, farmer_lng,
+                )
 
-                if op_dist > (op.service_radius_km * 1.5):
+                if op_dist > op.service_radius_km or machine_to_farm_km > op.service_radius_km:
                     continue
 
                 op_pts = (10.0 if mach_match else 4.0)
-                op_pts += max(0.0, 5.0 - (op_dist * 0.15))
+                op_pts += max(0.0, 5.0 - (op_dist * 0.15) - (machine_to_farm_km * 0.05))
                 op_pts += min(5.0, (op.experience_years * 0.8))
 
                 if op_pts > best_op_score:
@@ -224,19 +231,18 @@ def find_and_rank_equipment_and_operators(
                 score_operator = round(min(w['operator_match'], best_op_score), 1)
                 matched_operator_info = {
                     'operator_id': best_op.id,
-                    'user_id': best_op.user.id,
-                    'full_name': best_op.full_name or best_op.user.username,
-                    'username': best_op.user.username,
-                    'phone': best_op.phone or best_op.user.phone_number,
+                    'full_name': best_op.full_name or 'Verified Operator',
                     'experience_years': best_op.experience_years,
                     'supported_machinery': best_op.supported_machinery,
                     'reliability_score': best_op.user.reliability_score,
-                    'hourly_rate': float(best_op.hourly_compensation_rate or 250.0),
                     'distance_to_pickup_km': round(best_op_dist, 1),
+                    'distance_to_farm_km': round(machine_to_farm_km, 1),
                     'suitability_score': score_operator,
                     'status': 'Eligible and Available'
                 }
             else:
+                if requires_operator:
+                    continue
                 score_operator = 0.0
                 matched_operator_info = {
                     'status': 'Incomplete: No verified operator in radius',
@@ -251,7 +257,7 @@ def find_and_rank_equipment_and_operators(
         hourly_rate = float(equip.rental_price_per_hour)
         duration = float(duration_hours or 4.0)
         base_cost = hourly_rate * duration
-        operator_cost = (float(matched_operator_info.get('hourly_rate', 250.0)) * duration) if (requires_operator and matched_operator_info and matched_operator_info.get('operator_id')) else 0.0
+        operator_cost = (150.0 * duration) if (requires_operator and matched_operator_info and matched_operator_info.get('operator_id')) else 0.0
         transport_cost = round(max(200.0, dist_km * 20.0), 2)
         total_estimate = round(base_cost + operator_cost + transport_cost, 2)
 
@@ -275,7 +281,7 @@ def find_and_rank_equipment_and_operators(
         if dist_km <= 15.0:
             reasons.append(f"Nearby machine ({round(dist_km, 1)} km away; low transport cost)")
         if equip.is_verified:
-            reasons.append("Verified machine with optimal IoT sensor health")
+            reasons.append("Verified machine with a strong condition profile")
         if matched_operator_info and matched_operator_info.get('operator_id'):
             reasons.append(f"Qualified operator {matched_operator_info['full_name']} available ({matched_operator_info['experience_years']} yrs exp)")
         elif requires_operator:
@@ -288,21 +294,13 @@ def find_and_rank_equipment_and_operators(
                 'category': equip.category,
                 'description': equip.description,
                 'rental_price_per_hour': float(equip.rental_price_per_hour),
-                'location_latitude': float(equip.location_latitude),
-                'location_longitude': float(equip.location_longitude),
                 'address': equip.address,
                 'image_url': equip.image_url,
                 'is_verified': equip.is_verified,
                 'fuel_efficiency': equip.fuel_efficiency,
-                'sensor_health': {
-                    'temperature': equip.sensor_temperature,
-                    'vibration': equip.sensor_vibration,
-                    'oil_level': equip.sensor_oil_level
-                },
                 'owner': {
                     'id': equip.owner.id,
                     'username': equip.owner.username,
-                    'phone': equip.owner.phone_number,
                     'reliability_score': equip.owner.reliability_score
                 }
             },

@@ -120,13 +120,13 @@ def calculate_local_demand_factor(equipment, start_dt, end_dt, radius_km=35.0):
 
     total_cluster_machines = len(nearby_peers) + 1  # include self
 
-    # Check active bookings in window for this category in cluster
+    # Demand numerator and machine denominator use the same equipment cluster.
+    cluster_ids = [equipment.id, *(peer.id for peer in nearby_peers)]
     overlapping_cluster_bookings = Booking.objects.filter(
-        equipment__category=equipment.category,
-        equipment__approval_status='Approved',
-        status__in=['Pending', 'Approved', 'In Progress'],
+        equipment_id__in=cluster_ids,
+        status__in=['Pending', 'Approved', 'Awaiting Dispatch', 'In Transit', 'Arrived', 'In Progress'],
         start_date__lt=end_dt,
-        end_date__gt=start_dt
+        end_date__gt=start_dt,
     ).count()
 
     utilization_ratio = overlapping_cluster_bookings / max(1, total_cluster_machines)
@@ -192,40 +192,35 @@ def generate_equipment_quote(
         approval_status='Approved',
     )
 
-    # Parse and validate dates
-    now = timezone.now()
+    # Never silently substitute a different schedule: booking intervals are the
+    # source of truth for conflict checks and billable time.
+    if rental_type not in {'hourly', 'daily'}:
+        raise ValueError("rental_type must be either 'hourly' or 'daily'.")
+    if not start_date_str or not end_date_str:
+        raise ValueError('Both start_date and end_date are required.')
     try:
-        if start_date_str:
-            start_dt = datetime.fromisoformat(start_date_str.replace('Z', '+00:00'))
-        else:
-            start_dt = now + timedelta(hours=2)
+        start_dt = datetime.fromisoformat(str(start_date_str).replace('Z', '+00:00'))
+        end_dt = datetime.fromisoformat(str(end_date_str).replace('Z', '+00:00'))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError('start_date and end_date must be valid ISO-8601 datetimes.') from exc
 
-        if end_date_str:
-            end_dt = datetime.fromisoformat(end_date_str.replace('Z', '+00:00'))
-        else:
-            if rental_type == 'daily':
-                end_dt = start_dt + timedelta(days=float(duration))
-            else:
-                end_dt = start_dt + timedelta(hours=float(duration))
-    except Exception:
-        start_dt = now + timedelta(hours=2)
-        end_dt = start_dt + timedelta(hours=4)
-
-    # Ensure timezone awareness
     if timezone.is_naive(start_dt):
         start_dt = timezone.make_aware(start_dt)
     if timezone.is_naive(end_dt):
         end_dt = timezone.make_aware(end_dt)
+    if end_dt <= start_dt:
+        raise ValueError('end_date must be strictly after start_date.')
+    if start_dt <= timezone.now():
+        raise ValueError('start_date must be in the future.')
 
-    # Compute actual duration in hours and days
     duration_delta = end_dt - start_dt
-    calc_hours = max(1.0, duration_delta.total_seconds() / 3600.0)
-    calc_days = max(1.0, math.ceil(calc_hours / 24.0))
-
-    if rental_type == 'daily':
-        billed_units = float(duration) if duration and float(duration) > 0 else calc_days
-    else:
-        billed_units = float(duration) if duration and float(duration) > 0 else calc_hours
+    calc_hours = duration_delta.total_seconds() / 3600.0
+    if calc_hours <= 0 or calc_hours > 24 * 90:
+        raise ValueError('Booking duration must be between one minute and 90 days.')
+    # Hourly rentals bill actual occupied hours (minimum one hour); daily rentals
+    # round a partial day up. Client-supplied duration never changes the interval.
+    billed_units = round(max(1.0, calc_hours), 2) if rental_type == 'hourly' else max(1, math.ceil(calc_hours / 24.0))
+    now = timezone.now()
 
     # 1. Base Rates
     hourly_rate = float(equipment.rental_price_per_hour)
@@ -302,7 +297,7 @@ def generate_equipment_quote(
     # 9. Conflict Check
     conflicts = Booking.objects.filter(
         equipment=equipment,
-        status__in=['Pending', 'Approved', 'In Progress'],
+        status__in=['Pending', 'Approved', 'Awaiting Dispatch', 'In Transit', 'Arrived', 'In Progress'],
         start_date__lt=end_dt,
         end_date__gt=start_dt
     ).exists()

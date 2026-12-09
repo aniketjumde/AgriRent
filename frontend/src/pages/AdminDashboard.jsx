@@ -160,8 +160,9 @@ export default function AdminDashboard() {
               <Landmark className="w-5 h-5" />
             </div>
             <div>
-              <span className="block text-[10px] text-slate-400 uppercase tracking-wider font-bold">Total Revenue</span>
-              <strong className="text-lg text-slate-800 dark:text-white">₹{analytics.total_revenue}</strong>
+              <span className="block text-[10px] text-slate-400 uppercase tracking-wider font-bold">Captured payment volume</span>
+              <strong className="text-lg text-slate-800 dark:text-white">₹{analytics.captured_payment_volume ?? analytics.total_revenue ?? 0}</strong>
+              <span className="block text-[9px] text-slate-400">Not owner/operator payouts</span>
             </div>
           </div>
 
@@ -180,8 +181,8 @@ export default function AdminDashboard() {
               <Landmark className="w-5 h-5" />
             </div>
             <div>
-              <span className="block text-[10px] text-slate-400 uppercase tracking-wider font-bold">Escrow In Hold</span>
-              <strong className="text-lg text-purple-600 dark:text-purple-400 font-black">₹{analytics.escrow_held || 0}</strong>
+              <span className="block text-[10px] text-slate-400 uppercase tracking-wider font-bold">Refunds awaiting confirmation</span>
+              <strong className="text-lg text-purple-600 dark:text-purple-400 font-black">₹{analytics.refund_pending_amount || 0}</strong>
             </div>
           </div>
 
@@ -207,17 +208,17 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {/* SIH Presentation SVG Charts */}
+      {/* Static presentation charts (not sourced from the payment or booking APIs) */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 animate-fade-in">
         
-        {/* Chart 1: Revenue Chart */}
+        {/* Chart 1: Static sample values */}
         <div className="glass p-6 rounded-2xl border border-slate-205 dark:border-slate-800/80 shadow-md space-y-4">
           <div>
             <h3 className="text-sm font-extrabold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-emerald-600"></span>
-              Platform Revenue Chart (Jan - Jun)
+              Illustrative Payment Volume (Jan - Jun)
             </h3>
-            <p className="text-[10px] text-slate-450 mt-0.5">Aggregate rental revenues processed in INR (thousands)</p>
+            <p className="text-[10px] text-slate-450 mt-0.5">Static sample values; not derived from Razorpay transactions or payouts</p>
           </div>
           <div className="bg-slate-50/50 dark:bg-slate-950/20 p-2.5 rounded-xl border border-slate-100 dark:border-slate-850">
             <svg viewBox="0 0 500 200" className="w-full h-44 overflow-visible">
@@ -278,7 +279,7 @@ export default function AdminDashboard() {
               <span className="w-2 h-2 rounded-full bg-blue-600"></span>
               Machinery Usage Share (Hours)
             </h3>
-            <p className="text-[10px] text-slate-450 mt-0.5">Cumulative engine rental hours clocked by category</p>
+            <p className="text-[10px] text-slate-450 mt-0.5">Static sample values; not derived from equipment activity records</p>
           </div>
           <div className="bg-slate-50/50 dark:bg-slate-950/20 p-2.5 rounded-xl border border-slate-100 dark:border-slate-850">
             <svg viewBox="0 0 450 200" className="w-full h-44 overflow-visible">
@@ -320,7 +321,7 @@ export default function AdminDashboard() {
               <span className="w-2 h-2 rounded-full bg-amber-500"></span>
               Monthly Booking Trends (Jan - Jun)
             </h3>
-            <p className="text-[10px] text-slate-450 mt-0.5">Total transaction booking counts across seasons</p>
+            <p className="text-[10px] text-slate-450 mt-0.5">Static sample values; not derived from booking records</p>
           </div>
           <div className="bg-slate-50/50 dark:bg-slate-950/20 p-2.5 rounded-xl border border-slate-100 dark:border-slate-850">
             <svg viewBox="0 0 500 200" className="w-full h-44 overflow-visible">

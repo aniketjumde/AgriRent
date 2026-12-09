@@ -45,7 +45,7 @@ const handleImageError = (e, category) => {
 const getApprovalStatus = (listing) => listing.approval_status || (listing.is_verified ? 'Approved' : 'Pending');
 
 export default function OwnerDashboard() {
-  const { apiFetch, user } = useAuth();
+  const { apiFetch, user, token } = useAuth();
   const { t } = useLanguage();
 
   const [listings, setListings] = useState([]);
@@ -58,7 +58,7 @@ export default function OwnerDashboard() {
   const [showNotifDropdown, setShowNotifDropdown] = useState(false);
 
   // Tab State & Interactive Map State
-  const [activeTab, setActiveTab] = useState('inventory'); // 'inventory', 'escrow', 'notifications'
+  const [activeTab, setActiveTab] = useState('inventory'); // 'inventory', 'payments', 'notifications'
   const [paymentsList, setPaymentsList] = useState([]);
   const [paymentsLoading, setPaymentsLoading] = useState(false);
   const [expandedHealthId, setExpandedHealthId] = useState(null);
@@ -364,11 +364,8 @@ export default function OwnerDashboard() {
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
               List and manage equipment, review pending bookings, chat with farmers, and check AI pricing tips.
             </p>
-            <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-450 text-[10px] font-black border border-emerald-500/20">
-              🛡️ Owner Reliability: 97%
-            </span>
             <span className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 text-[10px] font-black uppercase tracking-wider">
-              Aadhaar KYC Verified
+              KYC status: {user?.aadhaar_kyc_status || 'Not recorded'}
             </span>
           </div>
         </div>
@@ -445,9 +442,9 @@ export default function OwnerDashboard() {
               <Landmark className="w-5 h-5" />
             </div>
             <div>
-              <span className="block text-[10px] text-slate-400 uppercase tracking-wider font-bold">Revenue Analytics</span>
-              <strong className="text-base sm:text-lg text-slate-800 dark:text-white">₹{analytics.total_earnings}</strong>
-              <span className="block text-[9px] text-emerald-600 font-extrabold mt-0.5">▲ +12.4% MoM Growth</span>
+              <span className="block text-[10px] text-slate-400 uppercase tracking-wider font-bold">Captured payment volume</span>
+              <strong className="text-base sm:text-lg text-slate-800 dark:text-white">₹{analytics.captured_payment_volume || 0}</strong>
+              <span className="block text-[9px] text-slate-400 mt-0.5">Not an owner payout; payout integration unavailable</span>
             </div>
           </div>
 
@@ -510,22 +507,24 @@ export default function OwnerDashboard() {
         </div>
       )}
 
-      {/* 4. Escrow Settlements & Payouts Tab */}
-      {activeTab === 'escrow' && (
+      {/* 4. Payment Transactions Tab */}
+      {activeTab === 'payments' && (
         <div className="space-y-6 animate-fade-in text-xs">
           <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-6">
             <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
               <div>
                 <h3 className="text-base font-bold text-slate-850 dark:text-white flex items-center gap-2">
-                  <span>💳</span> Owner Escrow Accounts & Machinery Rental Payouts
+                  <span>💳</span> Payment Transactions
                 </h3>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  Pre-authorized payments captured via Razorpay are safely held in RBI-compliant escrow. Funds auto-disburse to your bank account upon farmer mission sign-off.
+                  {token?.startsWith('mock-')
+                    ? 'Browser-local demo only: simulated rows are not provider transactions; no real charge, refund, escrow, or payout occurs.'
+                    : 'Razorpay transaction status is shown for reference. AgriRent does not hold funds in escrow or provide owner payout settlement.'}
                 </p>
               </div>
               <div className="flex items-center gap-2">
                 <span className="px-3 py-1 bg-emerald-50 dark:bg-emerald-950/20 text-emerald-600 dark:text-emerald-400 rounded-lg font-bold text-[10px]">
-                  Direct Escrow Active
+                  Payout integration unavailable
                 </span>
                 <button
                   onClick={async () => {
@@ -539,28 +538,28 @@ export default function OwnerDashboard() {
               </div>
             </div>
 
-            {/* Escrow summary tiles */}
+            {/* Payment status summary; these are not settlement or escrow balances. */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-100 dark:border-slate-800 space-y-1">
-                <span className="text-[10px] uppercase font-bold text-slate-400">Total Settled Payouts</span>
+                <span className="text-[10px] uppercase font-bold text-slate-400">Captured payment volume</span>
                 <div className="text-lg font-black text-emerald-600">
-                  ₹{paymentsList.filter(p => p.status === 'Captured').reduce((acc, p) => acc + parseFloat(p.amount || 0), 0)}
+                  ₹{analytics?.captured_payment_volume ?? paymentsList.filter(p => ['Captured', 'Refund Pending', 'Refunded'].includes(p.status)).reduce((acc, p) => acc + Math.max(0, Number(p.amount || 0) - (p.status === 'Refunded' ? Number(p.refund_amount || 0) : 0)), 0)}
                 </div>
-                <span className="text-[10px] text-slate-400">Credited to connected bank</span>
+                <span className="text-[10px] text-slate-400">Provider captures less processed refunds</span>
               </div>
               <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-100 dark:border-slate-800 space-y-1">
-                <span className="text-[10px] uppercase font-bold text-slate-400">Pending in Escrow</span>
+                <span className="text-[10px] uppercase font-bold text-slate-400">Refunds awaiting confirmation</span>
                 <div className="text-lg font-black text-amber-500">
-                  ₹{bookings.filter(b => b.escrow_status === 'Held' || (b.payment_status === 'Captured' && b.status !== 'Completed' && b.status !== 'Closed')).reduce((acc, b) => acc + parseFloat(b.total_cost || 0), 0)}
+                  ₹{analytics?.refund_pending_amount ?? paymentsList.filter(p => p.status === 'Refund Pending').reduce((acc, p) => acc + Number(p.refund_amount || p.amount || 0), 0)}
                 </div>
-                <span className="text-[10px] text-slate-400">Releases upon completion</span>
+                <span className="text-[10px] text-slate-400">Not held in escrow; check provider status</span>
               </div>
               <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-100 dark:border-slate-800 space-y-1">
-                <span className="text-[10px] uppercase font-bold text-slate-400">Total Transactions</span>
+                <span className="text-[10px] uppercase font-bold text-slate-400">Payment transactions</span>
                 <div className="text-lg font-black text-slate-800 dark:text-white">
                   {paymentsList.length} Records
                 </div>
-                <span className="text-[10px] text-slate-400">Across all equipment fleet</span>
+                <span className="text-[10px] text-slate-400">No owner payout settlement recorded</span>
               </div>
             </div>
 
@@ -568,7 +567,7 @@ export default function OwnerDashboard() {
               <div className="py-12 text-center text-slate-400 space-y-2">
                 <p className="text-sm font-medium">No payment transactions recorded yet.</p>
                 <p className="text-xs max-w-md mx-auto">
-                  When farmers book your machinery and process payment via Razorpay, transaction receipts and escrow balances will appear here in real-time.
+                  Captured payments and refund states appear here. This page does not report funds held or payouts sent to you.
                 </p>
               </div>
             ) : (
@@ -579,8 +578,8 @@ export default function OwnerDashboard() {
                       <th className="py-3 px-4 font-semibold">Tx ID</th>
                       <th className="py-3 px-4 font-semibold">Machinery & Renter</th>
                       <th className="py-3 px-4 font-semibold">Booking ID</th>
-                      <th className="py-3 px-4 font-semibold">Razorpay Payment ID</th>
-                      <th className="py-3 px-4 font-semibold">Net Payout</th>
+                      <th className="py-3 px-4 font-semibold">Provider Payment ID</th>
+                      <th className="py-3 px-4 font-semibold">Payment Amount</th>
                       <th className="py-3 px-4 font-semibold">Status</th>
                       <th className="py-3 px-4 font-semibold">Date</th>
                     </tr>
@@ -599,7 +598,7 @@ export default function OwnerDashboard() {
                           #AGR-{tx.booking}
                         </td>
                         <td className="py-3.5 px-4 font-mono text-slate-500 text-[11px]">
-                          {tx.razorpay_payment_id || 'Awaiting Capture'}
+                          {tx.provider === 'Mock' ? 'Demo only — no provider payment ID' : (tx.razorpay_payment_id || 'Awaiting Capture')}
                         </td>
                         <td className="py-3.5 px-4 font-black text-emerald-600 dark:text-emerald-400">
                           ₹{tx.amount}
@@ -643,14 +642,14 @@ export default function OwnerDashboard() {
         </button>
 
         <button
-          onClick={() => setActiveTab('escrow')}
+          onClick={() => setActiveTab('payments')}
           className={`px-6 py-3 text-xs sm:text-sm font-black border-b-2 transition-all flex items-center gap-1.5 uppercase tracking-wider ${
-            activeTab === 'escrow' 
+            activeTab === 'payments'
               ? 'border-emerald-600 text-emerald-600 dark:border-emerald-500 dark:text-emerald-400' 
               : 'border-transparent text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
           }`}
         >
-          💳 Escrow Settlements & Payouts ({paymentsList.length})
+          💳 Payment Transactions ({paymentsList.length})
         </button>
       </div>
 
@@ -670,7 +669,7 @@ export default function OwnerDashboard() {
                     <h4 className="font-bold text-sm text-slate-800 dark:text-slate-100">{b.equipment_details?.title}</h4>
                     <p className="text-slate-500 font-medium">Farmer: <strong className="text-slate-700 dark:text-slate-300">{b.farmer_name}</strong></p>
                     <p className="text-slate-400">Requested Dates: {new Date(b.start_date).toLocaleDateString()} to {new Date(b.end_date).toLocaleDateString()} • Option: <strong>{b.delivery_option}</strong></p>
-                    <p className="text-slate-450">Total Revenue: <strong className="text-slate-705 dark:text-emerald-400">₹{b.total_cost}</strong></p>
+                    <p className="text-slate-450">Booking total: <strong className="text-slate-705 dark:text-emerald-400">₹{b.total_cost}</strong></p>
                   </div>
                   <div className="flex gap-2">
                     <button
