@@ -70,23 +70,21 @@ function Get-SystemPython {
         return $info
     }
 
-    # Prefer the Python launcher so parallel 3.x installations are selected explicitly.
-    $launcher = Resolve-AgriRentExecutable -NameOrPath 'py.exe'
-    if ($launcher) {
-        foreach ($minor in @(12, 11, 10)) {
-            $info = Get-PythonVersionInfo -Executable $launcher -PrefixArguments @("-3.$minor")
-            if (Test-SupportedPython $info) {
-                return $info
+    # The shared discovery helper checks py.exe, PATH, PEP 514 registry
+    # entries, and standard per-user/all-users Python.org install folders.
+    foreach ($candidate in (Get-AgriRentPythonCandidates)) {
+        if ($candidate.Kind -eq 'Launcher') {
+            foreach ($minor in @(12, 11, 10)) {
+                $info = Get-PythonVersionInfo -Executable $candidate.Executable -PrefixArguments @("-3.$minor")
+                if (Test-SupportedPython $info) {
+                    return $info
+                }
             }
-        }
-    }
-
-    foreach ($name in @('python.exe', 'python3.exe')) {
-        $executable = Resolve-AgriRentExecutable -NameOrPath $name
-        if (-not $executable) {
             continue
         }
-        $info = Get-PythonVersionInfo -Executable $executable
+
+        $info = Get-PythonVersionInfo -Executable $candidate.Executable `
+            -PrefixArguments $candidate.PrefixArguments
         if (Test-SupportedPython $info) {
             return $info
         }
@@ -142,20 +140,6 @@ function Get-NodeInfo {
     }
 }
 
-function Refresh-ProcessPath {
-    $machinePath = [System.Environment]::GetEnvironmentVariable('Path', 'Machine')
-    $userPath = [System.Environment]::GetEnvironmentVariable('Path', 'User')
-    $allParts = @()
-    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($part in @($env:Path -split ';') + @($machinePath -split ';') + @($userPath -split ';')) {
-        $trimmed = $part.Trim()
-        if ($trimmed -and $seen.Add($trimmed)) {
-            $allParts += $trimmed
-        }
-    }
-    $env:Path = $allParts -join ';'
-}
-
 function Ensure-SystemTools {
     param(
         [hashtable]$ControlValues,
@@ -197,11 +181,20 @@ function Ensure-SystemTools {
         }
         if (-not $python) {
             Write-Host 'Installing Python 3.11 with winget...' -ForegroundColor Cyan
+            # 0x8A15002B (-1978335189) means WinGet found no applicable
+            # installation/update. Treat it as a possible existing install,
+            # then refresh PATH and rerun the full Python discovery before failing.
             Invoke-AgriRentNativeCommand -Executable $wingetPath -Arguments @(
                 'install', '--id', 'Python.Python.3.11', '--exact',
                 '--accept-source-agreements', '--accept-package-agreements', '--silent'
             ) -WorkingDirectory $rootDirectory -ClearEnvironmentVariables $script:SensitiveEnvironmentVariables `
-                -Purpose 'Python installation'
+                -AllowedExitCodes @(0, -1978335189) -Purpose 'Python installation'
+
+            Refresh-AgriRentProcessPath
+            $python = Get-SystemPython -ControlValues $ControlValues
+            if (-not $python) {
+                throw 'Python 3.10-3.12 is still unavailable after WinGet and a PATH, launcher, registry, and standard-install-location recheck. Install a supported version manually or set AGRIRENT_PYTHON to its executable.'
+            }
         }
         if (-not $node -or -not $node.Supported) {
             Write-Host 'Installing Node.js LTS with winget...' -ForegroundColor Cyan
@@ -212,11 +205,14 @@ function Ensure-SystemTools {
                 -Purpose 'Node.js installation'
         }
 
-        Refresh-ProcessPath
+        Refresh-AgriRentProcessPath
         $python = Get-SystemPython -ControlValues $ControlValues
         $node = Get-NodeInfo -ControlValues $ControlValues
-        if (-not $python -or -not $node -or -not $node.Supported) {
-            throw 'winget completed, but the required runtimes are not available in this terminal yet. Restart VS Code or add their install folders to PATH, then rerun setup.ps1.'
+        if (-not $python) {
+            throw 'Python 3.10-3.12 is not available after installation and environment refresh. Install a supported version manually or set AGRIRENT_PYTHON to its executable.'
+        }
+        if (-not $node -or -not $node.Supported) {
+            throw 'Node.js is not available after installation and environment refresh. Install Node.js 20.19+ or 22.12+, then rerun setup.ps1.'
         }
     }
 
