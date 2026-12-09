@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import OperatorRouteMap from '../components/OperatorRouteMap';
@@ -9,15 +9,6 @@ import {
   CheckCircle2, Bell, Settings, LayoutDashboard, History, Activity,
   Search, Filter, TrendingUp, Star, Map, AlertCircle, MessageCircle, Send
 } from 'lucide-react';
-
-const isLocalMockMode = (token) => {
-  if (String(token || '').startsWith('mock-')) return true;
-  try {
-    return localStorage.getItem('agrirent_use_mock_mode') === 'true';
-  } catch {
-    return false;
-  }
-};
 
 const STATUS_LABELS = {
   REQUESTED: { label: 'New Job Offer', color: 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 border-amber-300' },
@@ -34,9 +25,8 @@ const STATUS_LABELS = {
 };
 
 export default function OperatorDashboard() {
-  const { user, apiFetch, token } = useAuth();
+  const { user, apiFetch } = useAuth();
   const { t } = useLanguage();
-  const localMockMode = isLocalMockMode(token);
 
   // 9 Canonical Sidebar Sections
   const [activeSection, setActiveSection] = useState('dashboard');
@@ -50,7 +40,11 @@ export default function OperatorDashboard() {
   const [actionLoading, setActionLoading] = useState(false);
   const [selectedJob, setSelectedJob] = useState(null);
   const [trackingData, setTrackingData] = useState(null);
-  const [gpsSimulating, setGpsSimulating] = useState(false);
+  const [sharingLocation, setSharingLocation] = useState(false);
+  const [dashboardError, setDashboardError] = useState('');
+  const [trackingError, setTrackingError] = useState('');
+  const geoWatchRef = useRef(null);
+  const locationPendingRef = useRef(false);
   const [rejectReason, setRejectReason] = useState('');
   const [showRejectModal, setShowRejectModal] = useState(null);
 
@@ -120,16 +114,14 @@ export default function OperatorDashboard() {
         });
       }
 
-      // Default select active job if present
-      if (!selectedJob) {
-        if (res.active_jobs && res.active_jobs.length > 0) {
-          setSelectedJob(res.active_jobs[0]);
-        } else if (res.new_requests && res.new_requests.length > 0) {
-          setSelectedJob(res.new_requests[0]);
-        }
-      }
+      setDashboardError('');
+      setSelectedJob(previous => {
+        const jobs = res.active_jobs || [];
+        return jobs.find(job => job.id === previous?.id) || (res.ongoing_jobs || [])[0] || (res.upcoming_jobs || [])[0] || null;
+      });
     } catch (e) {
       console.error("Failed to load operator dashboard:", e);
+      setDashboardError(e.message || "Unable to load operator jobs. Retry.");
     } finally {
       setLoading(false);
     }
@@ -141,73 +133,68 @@ export default function OperatorDashboard() {
     return () => clearInterval(interval);
   }, []);
 
-  // Fetch tracking data whenever selectedJob changes
+  // Poll the participant-authorized tracking endpoint while a job is displayed.
   useEffect(() => {
-    if (!selectedJob) {
-      setTrackingData(null);
-      return;
-    }
+    if (!selectedJob?.id) { setTrackingData(null); setTrackingError(''); return; }
+    let current = true;
+    setTrackingData(null);
     const fetchTracking = async () => {
       try {
-        const trk = await apiFetch(`/api/operator/jobs/${selectedJob.id}/tracking/`);
-        setTrackingData(trk);
-      } catch (e) {
-        console.warn("Could not fetch tracking data:", e);
+        const result = await apiFetch(`/api/operator/jobs/${selectedJob.id}/tracking/`);
+        if (current) { setTrackingData(result); setTrackingError(''); }
+      } catch (error) {
+        if (current) { setTrackingData(null); setTrackingError(error.message || 'Unable to load tracking.'); }
       }
     };
     fetchTracking();
+    const timer = setInterval(fetchTracking, 12000);
+    return () => { current = false; clearInterval(timer); };
   }, [selectedJob?.id, selectedJob?.status]);
 
-  // Explicitly simulated movement is available only in browser-local demo mode.
+  // Location sharing is opt-in and stops on job changes, terminal states or unmount.
   useEffect(() => {
-    if (!localMockMode || !gpsSimulating || !selectedJob || selectedJob.status === 'COMPLETED') return;
+    return () => {
+      if (geoWatchRef.current !== null) navigator.geolocation?.clearWatch(geoWatchRef.current);
+      geoWatchRef.current = null;
+    };
+  }, [selectedJob?.id]);
+  useEffect(() => { setSharingLocation(false); }, [selectedJob?.id]);
 
-    const timer = setInterval(async () => {
+  const stopLocationSharing = () => {
+    if (geoWatchRef.current !== null) navigator.geolocation?.clearWatch(geoWatchRef.current);
+    geoWatchRef.current = null;
+    setSharingLocation(false);
+  };
+  const startLocationSharing = () => {
+    if (!selectedJob?.id || !navigator.geolocation) {
+      setTrackingError('Browser location is unavailable; use a secure connection and allow location access.');
+      return;
+    }
+    setTrackingError('');
+    setSharingLocation(true);
+    const jobId = selectedJob.id;
+    geoWatchRef.current = navigator.geolocation.watchPosition(async ({ coords }) => {
+      if (locationPendingRef.current) return;
+      locationPendingRef.current = true;
       try {
-        const currentLat = selectedJob.current_operator_lat || profile?.current_latitude || 18.5912;
-        const currentLng = selectedJob.current_operator_lng || profile?.current_longitude || 73.7389;
-        
-        const isHeadingPickup = ['ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP'].includes(selectedJob.status);
-        const targetLat = isHeadingPickup ? parseFloat(selectedJob.pickup_latitude) : parseFloat(selectedJob.destination_latitude);
-        const targetLng = isHeadingPickup ? parseFloat(selectedJob.pickup_longitude) : parseFloat(selectedJob.destination_longitude);
-
-        const deltaLat = (targetLat - currentLat) * 0.15;
-        const deltaLng = (targetLng - currentLng) * 0.15;
-
-        const newLat = +(currentLat + deltaLat).toFixed(6);
-        const newLng = +(currentLng + deltaLng).toFixed(6);
-
-        const updated = await apiFetch(`/api/operator/jobs/${selectedJob.id}/location/`, {
-          method: 'POST',
-          body: JSON.stringify({ latitude: newLat, longitude: newLng })
+        const result = await apiFetch(`/api/operator/jobs/${jobId}/location/`, {
+          method: 'POST', body: JSON.stringify({ latitude: coords.latitude, longitude: coords.longitude })
         });
-
-        setSelectedJob(prev => ({
-          ...prev,
-          current_operator_lat: newLat,
-          current_operator_lng: newLng,
-          estimated_arrival_minutes: updated.estimated_arrival_minutes
-        }));
-
-        setTrackingData(prev => prev ? {
-          ...prev,
-          operator: {
-            ...prev.operator,
-            current_latitude: newLat,
-            current_longitude: newLng
-          },
-          eta: {
-            ...prev.eta,
-            minutes: updated.estimated_arrival_minutes
-          }
-        } : null);
-      } catch (e) {
-        console.error("GPS simulation ping failed:", e);
-      }
-    }, 4000);
-
-    return () => clearInterval(timer);
-  }, [gpsSimulating, localMockMode, selectedJob?.id, selectedJob?.status]);
+        setSelectedJob(previous => previous?.id === jobId ? { ...previous,
+          current_operator_lat: result.current_lat, current_operator_lng: result.current_lng,
+          estimated_arrival_minutes: result.estimated_arrival_minutes,
+          estimated_travel_distance_km: result.estimated_travel_distance_km, eta_timestamp: result.eta_timestamp
+        } : previous);
+        setTrackingData(previous => previous?.assignment_id === jobId ? { ...previous,
+          operator: { ...previous.operator, current_latitude: result.current_lat, current_longitude: result.current_lng },
+          eta: { distance_km: result.estimated_travel_distance_km, minutes: result.estimated_arrival_minutes, timestamp: result.eta_timestamp }
+        } : previous);
+        setTrackingError('');
+      } catch (error) { setTrackingError(error.message || 'Location update failed.'); }
+      finally { locationPendingRef.current = false; }
+    }, error => { setTrackingError(`Location unavailable: ${error.message}`); stopLocationSharing(); },
+    { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 });
+  };
 
   // Toggle Online / Offline with real GPS Geolocation permission
   const handleToggleOnline = async () => {
@@ -256,7 +243,7 @@ export default function OperatorDashboard() {
           body: JSON.stringify({ is_online: false, is_available: false })
         });
         setProfile(updated);
-        setGpsSimulating(false);
+        stopLocationSharing();
         setGpsPermissionNotice('You are now Offline. Discovery stopped; active assignments preserved.');
         setTimeout(() => setGpsPermissionNotice(''), 4000);
       } catch (e) {
@@ -277,6 +264,7 @@ export default function OperatorDashboard() {
       await loadDashboardData();
     } catch (e) {
       alert("Could not accept job: " + e.message);
+      await loadDashboardData();
     } finally {
       setActionLoading(false);
     }
@@ -311,15 +299,15 @@ export default function OperatorDashboard() {
         method: 'PATCH',
         body: JSON.stringify({
           status: nextStatus,
-          note: stepNote,
-          latitude: selectedJob.current_operator_lat,
-          longitude: selectedJob.current_operator_lng
+          note: stepNote
         })
       });
       setSelectedJob(res);
+      if (['COMPLETED', 'CANCELLED'].includes(nextStatus)) stopLocationSharing();
       await loadDashboardData();
     } catch (e) {
       alert("Status transition failed: " + e.message);
+      await loadDashboardData();
     } finally {
       setActionLoading(false);
     }
@@ -376,13 +364,24 @@ export default function OperatorDashboard() {
     );
   }
 
+  if (!dashboardData && dashboardError) return <div role="alert" className="p-6 text-red-600">{dashboardError} <button onClick={loadDashboardData}>Retry</button></div>;
   const summary = dashboardData?.summary || {};
   const activeJobs = dashboardData?.active_jobs || [];
   const newRequests = dashboardData?.new_requests || [];
   const upcomingJobs = dashboardData?.upcoming_jobs || [];
+  const ongoingJobs = dashboardData?.ongoing_jobs || [];
+  const cancelledJobs = dashboardData?.cancelled_jobs || [];
+  const featuredJob = ongoingJobs[0] || upcomingJobs[0] || activeJobs[0];
   const completedJobs = dashboardData?.completed_jobs || [];
   const historyJobs = dashboardData?.history_jobs || [];
   const notifications = dashboardData?.notifications || [];
+  const displayedDistance = trackingData ? trackingData.eta?.distance_km : selectedJob?.estimated_travel_distance_km;
+  const displayedMinutes = trackingData ? trackingData.eta?.minutes : selectedJob?.estimated_arrival_minutes;
+  const toPickup = ['ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP'].includes(selectedJob?.status);
+  const waypoint = toPickup ? trackingData?.pickup : trackingData?.destination;
+  const validCoordinate = (value, limit) => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value)) && Math.abs(Number(value)) <= limit;
+  const hasWaypoint = validCoordinate(waypoint?.latitude, 90) && validCoordinate(waypoint?.longitude, 180);
+  const directionsUrl = hasWaypoint ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${waypoint.latitude},${waypoint.longitude}`)}&travelmode=driving` : null;
 
   // Filter history jobs
   const filteredHistory = historyJobs.filter(job => {
@@ -413,6 +412,7 @@ export default function OperatorDashboard() {
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8 animate-fade-in font-sans">
+      {dashboardError && <div role="alert" className="p-3 rounded-xl bg-red-50 text-red-700 text-xs">Refresh failed; displayed jobs may be stale. {dashboardError} <button onClick={loadDashboardData} className="underline">Retry</button></div>}
       
       {/* 1. TOP HEADER BANNER WITH VERIFICATION & AVAILABILITY STATUS */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
@@ -620,18 +620,18 @@ export default function OperatorDashboard() {
                     <span className="px-3 py-1 rounded-full text-xs font-black uppercase bg-blue-600 text-white flex items-center gap-1.5">
                       <Navigation className="w-3.5 h-3.5 animate-pulse" /> Current Field Mission
                     </span>
-                    <span className="text-xs font-bold text-slate-400">ETA: ~{activeJobs[0].estimated_arrival_minutes || 15} mins</span>
+                    <span className="text-xs font-bold text-slate-400">ETA: {featuredJob.estimated_arrival_minutes == null ? 'Unavailable' : `~${featuredJob.estimated_arrival_minutes} mins`}</span>
                   </div>
                   <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                     <div>
-                      <h3 className="text-lg font-black text-slate-800 dark:text-white">{activeJobs[0].machine_title}</h3>
+                      <h3 className="text-lg font-black text-slate-800 dark:text-white">{featuredJob.machine_title}</h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        Owner Pickup: {activeJobs[0].pickup_address} ➔ Farm: {activeJobs[0].destination_address}
+                        Owner Pickup: {featuredJob.pickup_address} ➔ Farm: {featuredJob.destination_address}
                       </p>
                     </div>
                     <button
                       onClick={() => {
-                        setSelectedJob(activeJobs[0]);
+                        setSelectedJob(featuredJob);
                         setActiveSection('active-tracking');
                       }}
                       className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black shadow-md flex items-center gap-2"
@@ -956,28 +956,17 @@ export default function OperatorDashboard() {
                           Assigned Job Route & Last Reported Location
                         </h3>
                       </div>
-                      {localMockMode ? (
-                        <button
-                          onClick={() => setGpsSimulating(!gpsSimulating)}
-                          className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 ${
-                            gpsSimulating
-                              ? 'bg-emerald-600 text-white animate-pulse'
-                              : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                          }`}
-                        >
-                          <Radio className="w-3.5 h-3.5" />
-                          {gpsSimulating ? 'Stop local demo movement' : 'Simulate movement (mock only)'}
-                        </button>
-                      ) : (
-                        <span className="text-[10px] text-slate-500">Simulation disabled; location is not continuously refreshed.</span>
-                      )}
+                      <button type="button" onClick={sharingLocation ? stopLocationSharing : startLocationSharing}
+                        className="px-3 py-1.5 rounded-xl text-xs font-black bg-slate-100 dark:bg-slate-800">
+                        {sharingLocation ? 'Stop sharing location' : 'Share browser location'}
+                      </button>
                     </div>
 
                     <div className="h-[420px] rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800">
                       <OperatorRouteMap
                         operatorLocation={{
-                          latitude: selectedJob.current_operator_lat,
-                          longitude: selectedJob.current_operator_lng
+                          latitude: trackingData?.operator?.current_latitude ?? selectedJob.current_operator_lat,
+                          longitude: trackingData?.operator?.current_longitude ?? selectedJob.current_operator_lng
                         }}
                         pickupLocation={{
                           latitude: selectedJob.pickup_latitude,
@@ -996,18 +985,21 @@ export default function OperatorDashboard() {
                       />
                     </div>
 
-                    {/* Live ETA Stats */}
+                    {trackingError && <p role="alert" className="text-xs text-red-600">{trackingError}</p>}
+                    <p className="text-xs text-slate-500">Straight-line map and estimated travel time at 25 km/h; not turn-by-turn navigation. Location sharing requires your permission.</p>
+                    {directionsUrl ? <a href={directionsUrl} target="_blank" rel="noopener noreferrer" className="text-xs font-bold text-blue-600">Open directions to {toPickup ? 'pickup' : 'farm'} in Google Maps</a> : <p className="text-xs text-amber-600">Destination coordinates unavailable; directions cannot be opened.</p>}
+                    {/* Last reported ETA Stats */}
                     <div className="grid grid-cols-3 gap-3 p-4 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-200/80 dark:border-slate-800 text-center">
                       <div>
                         <span className="block text-[9px] uppercase font-bold text-slate-400">Current Distance</span>
                         <strong className="text-sm sm:text-base text-slate-800 dark:text-white font-extrabold">
-                          {selectedJob.estimated_travel_distance_km || 8.5} km
+                          {displayedDistance == null ? 'Unavailable' : `${displayedDistance} km`}
                         </strong>
                       </div>
                       <div>
                         <span className="block text-[9px] uppercase font-bold text-slate-400">Estimated Arrival</span>
                         <strong className="text-sm sm:text-base text-emerald-600 font-extrabold">
-                          ~{selectedJob.estimated_arrival_minutes || 15} mins
+                          {displayedMinutes == null ? 'Unavailable' : `~${displayedMinutes} mins`}
                         </strong>
                       </div>
                       <div>
@@ -1026,7 +1018,7 @@ export default function OperatorDashboard() {
                         <span className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase border ${STATUS_LABELS[selectedJob.status]?.color}`}>
                           {STATUS_LABELS[selectedJob.status]?.label}
                         </span>
-                        <span className="text-[10px] font-bold text-slate-400">Job #{selectedJob.id}</span>
+                        <span className="text-[10px] font-bold text-slate-400">Job #{selectedJob.id} · Booking #{selectedJob.booking_id}</span>
                       </div>
 
                       <div className="flex gap-4 items-center">
@@ -1045,6 +1037,8 @@ export default function OperatorDashboard() {
                         </div>
                       </div>
 
+                      <p className="text-xs text-slate-500">Scheduled: {selectedJob.start_date ? new Date(selectedJob.start_date).toLocaleString() : 'Unavailable'} – {selectedJob.end_date ? new Date(selectedJob.end_date).toLocaleString() : 'Unavailable'}</p>
+
                       {/* Contacts & Addresses */}
                       <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
                         <div className="p-3 bg-slate-50 dark:bg-slate-800/40 rounded-xl space-y-1">
@@ -1052,7 +1046,7 @@ export default function OperatorDashboard() {
                           <p className="font-bold text-slate-800 dark:text-slate-200">{selectedJob.owner_name}</p>
                           <p className="text-slate-500 text-[11px]">{selectedJob.pickup_address}</p>
                           <span className="text-emerald-600 font-bold inline-flex items-center gap-1">
-                            <Phone className="w-3 h-3" /> {selectedJob.owner_phone || '+91 98765 43212'}
+                            <Phone className="w-3 h-3" /> {selectedJob.owner_phone || 'Not available'}
                           </span>
                         </div>
 
@@ -1061,7 +1055,7 @@ export default function OperatorDashboard() {
                           <p className="font-bold text-slate-800 dark:text-slate-200">{selectedJob.farmer_name}</p>
                           <p className="text-slate-500 text-[11px]">{selectedJob.destination_address}</p>
                           <span className="text-emerald-600 font-bold inline-flex items-center gap-1">
-                            <Phone className="w-3 h-3" /> {selectedJob.farmer_phone || '+91 98765 43211'}
+                            <Phone className="w-3 h-3" /> {selectedJob.farmer_phone || 'Not available'}
                           </span>
                         </div>
                       </div>
@@ -1212,22 +1206,30 @@ export default function OperatorDashboard() {
             <div className="space-y-6">
               <h3 className="text-base font-black text-slate-800 dark:text-white flex items-center gap-2">
                 <Calendar className="w-5 h-5 text-sky-600" />
-                Upcoming Assigned Jobs & Schedule ({upcomingJobs.length})
+                My Schedule ({ongoingJobs.length + upcomingJobs.length + completedJobs.length + cancelledJobs.length})
               </h3>
 
-              {upcomingJobs.length === 0 ? (
+              {upcomingJobs.length === 0 && ongoingJobs.length === 0 && completedJobs.length === 0 && cancelledJobs.length === 0 ? (
                 <div className="p-12 text-center bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 space-y-3">
                   <Calendar className="w-12 h-12 text-slate-400 mx-auto" />
                   <h4 className="text-base font-bold text-slate-800 dark:text-white">No Upcoming Assignments Scheduled</h4>
                   <p className="text-xs text-slate-500">All accepted upcoming field operations will appear here.</p>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  {upcomingJobs.map(job => (
+                <div className="space-y-6">
+                  {[
+                    ['Ongoing', ongoingJobs], ['Scheduled', upcomingJobs],
+                    ['Completed', completedJobs], ['Cancelled', cancelledJobs]
+                  ].map(([group, jobs]) => (
+                    <section key={group} className="space-y-3">
+                      <h4 className="font-bold text-sm text-slate-700 dark:text-slate-200">{group} ({jobs.length})</h4>
+                      {jobs.length === 0 ? <p className="text-xs text-slate-500">No {group.toLowerCase()} jobs.</p> :
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  {jobs.map(job => (
                     <div key={job.id} className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
                       <div className="flex items-center justify-between">
                         <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-blue-100 text-blue-800 dark:bg-blue-950/40 dark:text-blue-300">
-                          Scheduled Mission
+                          {job.status === 'COMPLETED' ? 'Completed' : job.status === 'CANCELLED' ? 'Cancelled' : upcomingJobs.some(item => item.id === job.id) ? 'Scheduled' : 'Ongoing'}
                         </span>
                         <span className="text-sm font-black text-purple-600">₹{job.compensation_amount}</span>
                       </div>
@@ -1237,12 +1239,14 @@ export default function OperatorDashboard() {
                       
                       <div className="p-3 bg-slate-50 dark:bg-slate-800/40 rounded-xl text-xs space-y-1">
                         <p><strong>Scheduled Date:</strong> {new Date(job.start_date).toLocaleDateString()} {new Date(job.start_date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</p>
-                        <p><strong>Pickup:</strong> {job.pickup_address}</p>
+                        <p><strong>End:</strong> {job.end_date ? new Date(job.end_date).toLocaleString() : 'Unavailable'}</p>
+                        <p><strong>Booking:</strong> #{job.booking_id}</p>
+                        <p><strong>Pickup:</strong> {job.pickup_address || 'Unavailable'}</p>
                         <p><strong>Destination:</strong> {job.destination_address}</p>
                       </div>
 
                       <div className="flex gap-2">
-                        <button
+                        {!['COMPLETED', 'CANCELLED'].includes(job.status) && <button
                           onClick={() => {
                             setSelectedJob(job);
                             setActiveSection('active-tracking');
@@ -1250,7 +1254,7 @@ export default function OperatorDashboard() {
                           className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5"
                         >
                           <Navigation className="w-4 h-4" /> Open Mission
-                        </button>
+                        </button>}
                         <button
                           onClick={() => openChatForJob(job)}
                           className="px-3 py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold transition-all flex items-center gap-1 border border-slate-200 dark:border-slate-700"
@@ -1260,6 +1264,9 @@ export default function OperatorDashboard() {
                         </button>
                       </div>
                     </div>
+                  ))}
+                      </div>}
+                    </section>
                   ))}
                 </div>
               )}
