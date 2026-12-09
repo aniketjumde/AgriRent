@@ -246,7 +246,15 @@ npm run lint
 - The frontend image builds static assets in the Docker build stage and serves them with default Nginx. Compose supplies `VITE_API_BASE_URL` as a runtime container environment value, which does not rewrite the already-built JavaScript bundle. The Nginx image has no `/api` reverse-proxy configuration, while the production Vite client defaults to relative `/api` requests. As checked in, the containerized frontend/backend API path is therefore not wired end-to-end without additional proxy/build configuration.
 - The backend Dockerfile also starts Django `runserver`; it is not a hardened production server configuration.
 
-The repository-root lifecycle commands are:
+On Windows 10/11, open the repository root in VS Code's PowerShell terminal and run:
+
+```powershell
+.\start.ps1
+```
+
+The PowerShell setup checks Python 3.10–3.12 and Node.js 20.19+/22.12+, creates `backend/.venv`, installs `backend/requirements.txt` and the frontend's locked npm packages, configures missing local `.env` files, runs Django checks and local migrations, then launches the API and Vite. If a system runtime is missing, it offers to install Python 3.11 and Node.js LTS with `winget`; use `-InstallMissingTools` to skip the prompt. Stop or restart with `.\stop.ps1` and `.\restart.ps1` (the exact commands are also documented in the root README). The scripts call `npm.cmd` directly to avoid invoking the execution-policy-controlled `npm.ps1`, quote native process arguments for paths with spaces, check ports/health, and verify PID, start time, executable, and command line before stopping a process. If a later service fails to start, startup attempts to stop only services it started during that invocation; pre-existing managed processes and unmanaged listeners are left alone. Unmanaged listeners are never killed. Runtime files use `.pids\backend.json`, `.pids\frontend.json`, and `.logs\`; these paths are ignored by Git. A non-local database is not migrated unless the caller explicitly uses `-AllowRemoteDatabaseMigrations` after confirming the target is safe.
+
+The Bash lifecycle commands remain available on Linux/macOS:
 
 ```bash
 ./start.sh
@@ -256,9 +264,9 @@ The repository-root lifecycle commands are:
 
 They locate the repository relative to the script, so they can be run from any working directory. The backend interpreter is selected from `AGRIRENT_PYTHON`, the repository `.venv`, `backend/.venv`, `backend/venv`, or an available `python3`/`python`; the selected interpreter must have Django installed. The frontend uses the local Vite CLI, so run `npm ci` in `frontend/` first. Optional `AGRIRENT_*` bind hosts, ports, health URLs, timeouts, Python/Node executables, and PID/log directories can be set in the shell or `backend/.env`; the defaults are Django at `127.0.0.1:8000` and Vite at `0.0.0.0:5173`. Vite uses strict-port mode, retains its Host-header protections while allowing the Arena preview suffix `.e2b.app`, and sends the backend proxy to `AGRIRENT_BACKEND_ORIGIN`, which must be an HTTP(S) origin without credentials, path, query, or fragment.
 
-The scripts keep separate `.pids/backend.pid`, `.pids/frontend.pid`, `.logs/backend.log`, and `.logs/frontend.log` runtime files; `.pids/` and `.logs/` are ignored by Git. Startup verifies Django's `/api/health/` response and Vite's root and `/@vite/client` response. PID files record the process start time as well as its PID. A stale or reused PID is removed without signaling the process; shutdown sends signals only to a PID whose command line and start time still match the expected AgriRent service. If a port is occupied by an unrecognized process, the scripts report the conflict and leave it untouched. `restart.sh` stops first and aborts rather than starting a duplicate when a service cannot be stopped safely.
+The shell scripts keep `.pids/backend.pid`, `.pids/frontend.pid`, `.logs/backend.log`, and `.logs/frontend.log`; the PowerShell scripts use JSON process records and separate stdout/error logs. `.pids/` and `.logs/` are ignored by Git. Both lifecycles check service health and avoid duplicates; the shell scripts additionally record process start times, and the PowerShell scripts verify process start time, executable, and command line. If a port is occupied by an unrecognized process, the scripts leave it untouched. Restart stops first and aborts rather than starting a duplicate when a service cannot be stopped safely.
 
-**Permanent maintenance rule:** whenever code, configuration, dependencies, ports, or project paths change, review `start.sh`, `stop.sh`, and `restart.sh` for compatibility; update any affected behavior and run shell syntax plus relevant lifecycle smoke tests before considering the change complete.
+**Permanent maintenance rule:** whenever code, configuration, dependencies, ports, or project paths change, review `start.sh`, `stop.sh`, `restart.sh`, `setup.ps1`, `start.ps1`, `stop.ps1`, and `restart.ps1` for compatibility; update any affected behavior and run shell syntax, PowerShell parsing, and relevant lifecycle smoke tests before considering the change complete.
 
 ## Operational and security checklist
 
