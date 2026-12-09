@@ -26,7 +26,6 @@ function EquipmentDetailContent({
   const [requiresOperator, setRequiresOperator] = useState(false);
   const [deliveryOption, setDeliveryOption] = useState('Pickup'); // 'Pickup' or 'Delivery'
   const [insuranceOptIn, setInsuranceOptIn] = useState(true);
-  const [selectedOperatorId, setSelectedOperatorId] = useState(null);
   const [operatorMatch, setOperatorMatch] = useState(null);
   const [operatorMatchLoading, setOperatorMatchLoading] = useState(false);
 
@@ -119,7 +118,6 @@ function EquipmentDetailContent({
   ]);
 
   useEffect(() => {
-    setSelectedOperatorId(null);
     setOperatorMatch(null);
   }, [equipment?.id, startDate, rentalType, duration, farmingOperation, requiresOperator, userLocation?.latitude, userLocation?.longitude]);
 
@@ -127,7 +125,6 @@ function EquipmentDetailContent({
     if (!apiFetch || !requiresOperator) return;
     setOperatorMatchLoading(true);
     setOperatorMatch(null);
-    setSelectedOperatorId(null);
     const sDate = new Date(startDate);
     const eDate = new Date(sDate.getTime() + (rentalType === 'daily' ? duration * 24 * 3600000 : duration * 3600000));
     const operation = /harvest|thresh/i.test(farmingOperation) ? 'Harvesting'
@@ -154,7 +151,6 @@ function EquipmentDetailContent({
       if (!recommendation?.operator?.operator_id) {
         throw new Error('No verified operator matches this machine, farm route, and schedule.');
       }
-      setSelectedOperatorId(recommendation.operator.operator_id);
       setOperatorMatch(recommendation.operator);
     } catch (error) {
       setQuoteError(error.message || 'Operator matching failed.');
@@ -201,7 +197,7 @@ function EquipmentDetailContent({
       start_date: sDate.toISOString(),
       end_date: eDate.toISOString(),
       requires_operator: requiresOperator,
-      selected_operator_profile: requiresOperator ? selectedOperatorId : null,
+      selected_operator_profile: null,
       operator_name: operatorMatch?.full_name || '',
       farmer_lat: Number(userLocation?.latitude),
       farmer_lng: Number(userLocation?.longitude),
@@ -453,7 +449,7 @@ function EquipmentDetailContent({
                   </button>
                   {operatorMatch ? (
                     <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
-                      Selected: <strong>{operatorMatch.full_name}</strong> · {operatorMatch.experience_years} years · {operatorMatch.distance_to_pickup_km} km to pickup. This selection will be saved with the booking; the Operator must still accept.
+                      Suggested: <strong>{operatorMatch.full_name}</strong> · {operatorMatch.experience_years} years · {operatorMatch.distance_to_pickup_km} km to pickup. After approval, the nearest eligible operator will be offered the job and must accept.
                     </p>
                   ) : (
                     <p className="text-[10px] text-slate-500">Choose a match now, or leave it blank for automatic dispatch after Owner approval.</p>

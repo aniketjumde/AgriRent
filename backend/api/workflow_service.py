@@ -2,7 +2,7 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError, PermissionDenied
 
-from .models import Booking, Notification, OperatorJobAssignment, PaymentTransaction, JobStatusHistory
+from .models import Booking, Notification, OperatorJobAssignment, PaymentTransaction, JobStatusHistory, BookingStatusEvent
 
 
 ACTIVE_BOOKING_STATUSES = ('Pending', 'Approved', 'Awaiting Dispatch', 'In Transit', 'Arrived', 'In Progress')
@@ -61,6 +61,14 @@ def _release_operator_availability(profile):
     else:
         profile.current_work_status = 'Available' if profile.is_online and profile.is_available else 'Offline'
     profile.save(update_fields=['current_work_status', 'updated_at'])
+
+
+def record_booking_status_event(booking, previous_status, new_status, actor=None):
+    """Record the actual actor, or System for automated transitions, in the same transaction."""
+    return BookingStatusEvent.objects.create(
+        booking=booking, previous_status=previous_status, new_status=new_status,
+        actor=actor, actor_name=actor.username if actor else '', actor_role=actor.role if actor else 'System',
+    )
 
 
 def notify_parties(booking, new_status, actor_user, *, reason=''):
@@ -141,6 +149,10 @@ def transition_booking_status(booking, new_status, actor_user, reason=''):
         elif new_status == 'Closed':
             if not (farmer or owner or admin):
                 raise PermissionDenied('Only the Farmer, equipment Owner, or Admin can close a completed booking.')
+            if locked.requires_return_confirmation and not locked.equipment_returned_at:
+                raise BookingTransitionError('Equipment return must be confirmed by the owner before closing.')
+            if locked.requires_return_confirmation and not _has_verified_capture(locked):
+                raise BookingTransitionError('A verified captured payment is required before closing.')
 
         current_status = locked.status
         allowed_next = ALLOWED_STATUS_TRANSITIONS.get(current_status, [])
@@ -160,6 +172,7 @@ def transition_booking_status(booking, new_status, actor_user, reason=''):
         locked.status = new_status
         locked.escrow_status = resolve_booking_escrow_status(locked, completed=new_status in {'Completed', 'Closed'})
         locked.save(update_fields=['status', 'notes', 'escrow_status'])
+        record_booking_status_event(locked, current_status, new_status, actor_user)
 
         if new_status in {'Rejected', 'Cancelled'}:
             PaymentTransaction.objects.filter(booking=locked, status='Pending').update(
@@ -177,7 +190,7 @@ def transition_booking_status(booking, new_status, actor_user, reason=''):
                 JobStatusHistory.objects.create(
                     assignment=assignment,
                     from_status=old_assignment_status,
-                    to_status='CANCELLED',
+                    to_status='CANCELLED', actor=actor_user, actor_name=actor_user.username, actor_role=actor_user.role,
                     note=assignment.status_notes,
                 )
                 _release_operator_availability(assignment.operator)
@@ -228,5 +241,6 @@ def sync_booking_status_from_assignment(assignment, target_status, actor_user):
     audit = f" [Status Transition] {old_status} -> {next_status} at {timezone.now().isoformat()} by {actor_user.username} ({actor_user.role})"
     booking.notes = ((booking.notes or '') + audit)[-12000:]
     booking.save(update_fields=['status', 'escrow_status', 'notes'])
+    record_booking_status_event(booking, old_status, next_status, actor_user)
     notify_parties(booking, next_status, actor_user)
     return booking

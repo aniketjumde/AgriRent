@@ -1092,7 +1092,8 @@ export default function OperatorDashboard() {
                         )}
 
                         {/* Step 3: Confirm Machine Collected */}
-                        {selectedJob.status === 'ARRIVED_AT_PICKUP' && (
+                        {selectedJob.status === 'ARRIVED_AT_PICKUP' && !selectedJob.owner_handover_confirmed_at && <p className="text-xs text-amber-600">Waiting for the equipment owner to confirm handover.</p>}
+                        {selectedJob.status === 'ARRIVED_AT_PICKUP' && selectedJob.owner_handover_confirmed_at && (
                           <button
                             onClick={() => handleStatusTransition('MACHINE_COLLECTED', 'Machine inspected and handover completed.')}
                             disabled={actionLoading}

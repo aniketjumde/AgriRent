@@ -735,6 +735,15 @@ export default function OwnerDashboard() {
                         🚜 Request Operator
                       </button>
                     )}
+                    {b.latest_assignment?.status === 'ARRIVED_AT_PICKUP' && !b.latest_assignment.owner_handover_confirmed_at && (
+                      <button onClick={async () => {
+                        if (!window.confirm('Confirm the machinery is ready to hand over to the operator?')) return;
+                        try {
+                          await apiFetch(`/api/operator/jobs/${b.latest_assignment.id}/confirm-handover/`, { method: 'POST' });
+                          setBookings(await apiFetch('/api/bookings/'));
+                        } catch (error) { alert('Could not confirm handover: ' + error.message); }
+                      }} className="px-2.5 py-1.5 bg-indigo-600 text-white rounded-lg text-xs font-bold">Confirm handover</button>
+                    )}
                     {b.operator_assigned && (
                       <span className="px-2.5 py-1.5 bg-emerald-50 dark:bg-emerald-950/20 text-emerald-600 dark:text-emerald-400 rounded-lg text-xs font-bold flex items-center gap-1">
                         ✓ Operator Assigned
@@ -747,6 +756,15 @@ export default function OwnerDashboard() {
                       >
                         {b.status === 'Approved' ? 'Mark In Transit' : b.status === 'In Transit' ? 'Mark Arrived' : 'Start Rental'}
                       </button>
+                    )}
+                    {b.actions?.confirm_return?.allowed && (
+                      <button onClick={async () => {
+                        if (!window.confirm('Confirm the machinery has physically returned?')) return;
+                        try {
+                          await apiFetch(`/api/bookings/${b.id}/confirm-return/`, { method: 'POST' });
+                          setBookings(await apiFetch('/api/bookings/'));
+                        } catch (error) { alert('Could not confirm return: ' + error.message); }
+                      }} className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-bold">Confirm machinery return</button>
                     )}
                     {!b.requires_operator && b.status === 'In Progress' && (
                       <button

@@ -150,6 +150,8 @@ class Booking(models.Model):
     razorpay_order_id = models.CharField(max_length=100, blank=True, null=True)
     razorpay_payment_id = models.CharField(max_length=100, blank=True, null=True)
     paid_at = models.DateTimeField(blank=True, null=True)
+    equipment_returned_at = models.DateTimeField(blank=True, null=True)
+    requires_return_confirmation = models.BooleanField(default=False)
     micro_rental_shared = models.BooleanField(default=False)
     insurance_opt_in = models.BooleanField(default=False)
     insurance_claim_status = models.CharField(max_length=30, default='N/A') # N/A, Submitted, Under Review, Paid, Denied
@@ -181,6 +183,20 @@ class Booking(models.Model):
 
     def __str__(self):
         return f"Booking #{self.id}: {self.farmer.username} -> {self.equipment.title} ({self.status})"
+
+
+class BookingStatusEvent(models.Model):
+    """Structured audit for newly recorded booking status transitions."""
+    booking = models.ForeignKey(Booking, on_delete=models.CASCADE, related_name='status_events')
+    previous_status = models.CharField(max_length=20)
+    new_status = models.CharField(max_length=20)
+    actor = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='booking_status_events')
+    actor_name = models.CharField(max_length=150, blank=True)
+    actor_role = models.CharField(max_length=20)
+    recorded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['recorded_at', 'id']
 
 
 class BookingQuote(models.Model):
@@ -254,6 +270,7 @@ class OperatorJobAssignment(models.Model):
     requested_at = models.DateTimeField(auto_now_add=True)
     accepted_at = models.DateTimeField(null=True, blank=True)
     pickup_arrival_at = models.DateTimeField(null=True, blank=True)
+    owner_handover_confirmed_at = models.DateTimeField(null=True, blank=True)
     machine_collected_at = models.DateTimeField(null=True, blank=True)
     farm_arrival_at = models.DateTimeField(null=True, blank=True)
     work_started_at = models.DateTimeField(null=True, blank=True)
@@ -282,6 +299,9 @@ class OperatorJobAssignment(models.Model):
 
 
 class JobStatusHistory(models.Model):
+    actor = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='job_status_events')
+    actor_name = models.CharField(max_length=150, blank=True)
+    actor_role = models.CharField(max_length=20, blank=True)
     assignment = models.ForeignKey(OperatorJobAssignment, on_delete=models.CASCADE, related_name='status_history')
     from_status = models.CharField(max_length=30, blank=True, default='')
     to_status = models.CharField(max_length=30)
@@ -384,6 +404,9 @@ class PaymentTransaction(models.Model):
         ('Refund Pending', 'Refund Pending'),
         ('Refunded', 'Refunded'),
     )
+    # FULL explicitly preserves existing one-payment records. Installment
+    # purposes cannot be used by the gateway until its reconciliation is upgraded.
+    purpose = models.CharField(max_length=10, choices=(('FULL', 'Full (legacy)'), ('ADVANCE', 'Advance'), ('BALANCE', 'Balance')), default='FULL')
     booking = models.ForeignKey(Booking, on_delete=models.CASCADE, related_name='payment_transactions')
     farmer = models.ForeignKey(User, on_delete=models.CASCADE, related_name='farmer_payments')
     razorpay_order_id = models.CharField(max_length=100, db_index=True)

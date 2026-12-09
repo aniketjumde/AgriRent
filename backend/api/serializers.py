@@ -199,7 +199,7 @@ class JobStatusHistorySerializer(serializers.ModelSerializer):
 
     class Meta:
         model = JobStatusHistory
-        fields = ('id', 'assignment', 'from_status', 'to_status', 'recorded_at', 'operator_lat', 'operator_lng', 'note')
+        fields = ('id', 'assignment', 'from_status', 'to_status', 'actor_name', 'actor_role', 'recorded_at', 'operator_lat', 'operator_lng', 'note')
 
 
 class OperatorJobAssignmentSerializer(serializers.ModelSerializer):
@@ -228,11 +228,17 @@ class OperatorJobAssignmentSerializer(serializers.ModelSerializer):
     start_date = serializers.DateTimeField(source='booking.start_date', read_only=True)
     end_date = serializers.DateTimeField(source='booking.end_date', read_only=True)
     status_history = JobStatusHistorySerializer(many=True, read_only=True)
+    work_duration_seconds = serializers.SerializerMethodField()
 
     CONTACT_SHARING_STATES = {
         'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED',
         'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS', 'COMPLETED',
     }
+
+    def get_work_duration_seconds(self, obj):
+        if obj.work_started_at is None or obj.completed_at is None:
+            return None
+        return max(0, int((obj.completed_at - obj.work_started_at).total_seconds()))
 
     def get_actions(self, obj):
         from .booking_eligibility import booking_actions
@@ -293,8 +299,8 @@ class OperatorJobAssignmentSerializer(serializers.ModelSerializer):
             'farmer_name', 'farmer_phone', 'owner_name', 'owner_phone',
             'machine_title', 'machine_category', 'machine_image',
             'start_date', 'end_date', 'expires_at',
-            'requested_at', 'accepted_at', 'pickup_arrival_at', 'machine_collected_at',
-            'farm_arrival_at', 'work_started_at', 'completed_at', 'rejected_at', 'cancelled_at',
+            'requested_at', 'accepted_at', 'pickup_arrival_at', 'owner_handover_confirmed_at', 'machine_collected_at',
+            'farm_arrival_at', 'work_started_at', 'completed_at', 'work_duration_seconds', 'rejected_at', 'cancelled_at',
             'rejection_reason', 'status_notes', 'status_history'
         )
         read_only_fields = ('requested_at', 'accepted_at', 'completed_at')
@@ -306,6 +312,7 @@ class BookingSerializer(serializers.ModelSerializer):
     equipment_details = EquipmentSerializer(source='equipment', read_only=True)
     operator_assigned_name = serializers.CharField(source='operator_assigned.username', read_only=True, default='')
     latest_assignment = serializers.SerializerMethodField()
+    status_events = serializers.SerializerMethodField()
     actions = serializers.SerializerMethodField()
     farm_latitude = serializers.SerializerMethodField()
     farm_longitude = serializers.SerializerMethodField()
@@ -321,14 +328,22 @@ class BookingSerializer(serializers.ModelSerializer):
             'id', 'equipment', 'equipment_details', 'farmer', 'farmer_name',
             'farmer_reliability', 'start_date', 'end_date', 'farm_latitude', 'farm_longitude', 'farm_address',
             'status', 'total_cost', 'delivery_option', 'notes', 'created_at', 'quote_id', 'quote_expires_at',
-            'escrow_status', 'payment_status', 'razorpay_order_id', 'razorpay_payment_id', 'paid_at', 'micro_rental_shared', 'insurance_opt_in',
+            'escrow_status', 'payment_status', 'razorpay_order_id', 'razorpay_payment_id', 'paid_at', 'equipment_returned_at', 'requires_return_confirmation', 'micro_rental_shared', 'insurance_opt_in',
             'insurance_claim_status', 'requires_operator', 'selected_operator_profile', 'operator_assigned',
-            'operator_assigned_name', 'latest_assignment', 'actions',
+            'operator_assigned_name', 'latest_assignment', 'status_events', 'actions',
             'before_rental_image', 'after_rental_image',
             'damage_severity', 'damage_dispute_report', 'blockchain_contract_hash',
             'blockchain_ipfs_hash', 'carbon_saved_kg'
         )
-        read_only_fields = ('farmer', 'total_cost', 'selected_operator_profile')
+        read_only_fields = ('farmer', 'total_cost', 'selected_operator_profile', 'equipment_returned_at', 'requires_return_confirmation')
+
+    def get_status_events(self, obj):
+        user = getattr(self.context.get('request'), 'user', None)
+        if not user or not getattr(user, 'is_authenticated', False):
+            return []
+        if not (user.role == 'Admin' or obj.farmer_id == user.id or obj.equipment.owner_id == user.id or obj.operator_assigned_id == user.id):
+            return []
+        return list(obj.status_events.values('previous_status', 'new_status', 'actor_name', 'actor_role', 'recorded_at'))
 
     def get_actions(self, obj):
         from .booking_eligibility import booking_actions
@@ -393,6 +408,7 @@ class BookingSerializer(serializers.ModelSerializer):
         return {
             'id': latest.id,
             'status': latest.status,
+            'owner_handover_confirmed_at': latest.owner_handover_confirmed_at,
             'operator_name': latest.operator.full_name or latest.operator.user.username,
             'operator_phone': (latest.operator.phone or latest.operator.user.phone_number) if accepted else '',
             'current_operator_lat': float(latest.current_operator_lat) if accepted and latest.current_operator_lat is not None else None,
@@ -478,7 +494,7 @@ class PaymentTransactionSerializer(serializers.ModelSerializer):
         model = PaymentTransaction
         fields = (
             'id', 'booking', 'farmer', 'farmer_name', 'equipment_title',
-            'razorpay_order_id', 'razorpay_payment_id', 'amount', 'currency',
+            'razorpay_order_id', 'razorpay_payment_id', 'amount', 'currency', 'purpose',
             'status', 'rental_charge', 'operator_charge', 'insurance_fee',
             'delivery_fee', 'tax_amount', 'discount_amount', 'refund_id',
             'refund_amount', 'refund_reason', 'receipt_number', 'error_code',

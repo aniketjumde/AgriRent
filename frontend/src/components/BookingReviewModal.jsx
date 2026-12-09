@@ -132,8 +132,8 @@ export default function BookingReviewModal({
       farming_operation: quoteData.farming_operation || farming_operation || 'Land Preparation',
       delivery_option: deliveryOption,
       requires_operator: requiresOperator,
-      selected_operator_profile: requiresOperator ? operator.operator_id : null,
-      operator_id: requiresOperator ? operator.operator_id : null,
+      selected_operator_profile: null,
+      operator_id: null,
       insurance_opt_in: insuranceOptIn,
       micro_rental_shared: false,
       farmer_lat: Number(quoteData.farmer_location?.latitude ?? farmLocation?.latitude),
@@ -218,7 +218,7 @@ export default function BookingReviewModal({
           <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 space-y-2">
             <h3 className="font-extrabold text-slate-900 dark:text-white text-sm flex items-center gap-2">
               <UserCheck className="w-4 h-4 text-blue-600" />
-              Operator Assignment
+              Suggested Operator
             </h3>
             {operator && operator.operator_id ? (
               <div className="space-y-1 text-xs">
@@ -229,7 +229,7 @@ export default function BookingReviewModal({
                 <div className="text-slate-500">
                   Experience: <strong>{operator.experience_years} Years</strong> | Supported: {operator.supported_machinery?.join(', ')}
                 </div>
-                <div className="text-emerald-600 font-medium">✓ Verified Commercial Agricultural Operator</div>
+                <div className="text-emerald-600 font-medium">✓ Verified operator suggestion. The nearest eligible operator at approval will receive the offer and must accept.</div>
               </div>
             ) : (
               <p className="text-slate-400 italic">Self-drive reservation (No dedicated operator requested or available in radius).</p>
