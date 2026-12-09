@@ -498,8 +498,7 @@ function Start-ManagedService {
                 return $false
             }
         }
-        throw "Cannot start $Service: port $port is occupied or cannot be safely bound. No process was signaled."
-    }
+throw "Cannot start ${Service}: port $port is occupied or cannot be safely bound. No process was signaled."    }
 
     $executable = $Config.Executables[$Service]
     if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {

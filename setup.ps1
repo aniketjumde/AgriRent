@@ -17,6 +17,7 @@ $script:SensitiveEnvironmentVariables = @(
     'SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_STORAGE_BUCKET'
 )
 
+
 function Get-PythonVersionInfo {
     param(
         [Parameter(Mandatory = $true)]
@@ -25,39 +26,43 @@ function Get-PythonVersionInfo {
     )
 
     try {
-        $probeScript = 'import json, sys; version = sys.version_info; print(json.dumps({"major": version.major, "minor": version.minor, "micro": version.micro}))'
-        $arguments = @($PrefixArguments) + @('-c', $probeScript)
-        $output = & $Executable @arguments 2>$null
+        $arguments = @($PrefixArguments) + @('--version')
+
+        $output = & $Executable @arguments
         $exitCode = $LASTEXITCODE
+
         if ($exitCode -ne 0) {
-            return $null
+            throw "Python exited with code $exitCode"
         }
 
-        $versionLine = $output | Select-Object -Last 1
-        if ($null -eq $versionLine -or -not $versionLine.ToString().Trim()) {
-            return $null
+        $versionText = ($output -join "`n").Trim()
+
+        $match = [regex]::Match(
+            $versionText,
+            'Python\s+(\d+\.\d+\.\d+)'
+        )
+
+        if (-not $match.Success) {
+            throw "Invalid Python version output: $versionText"
         }
-        $versionParts = $versionLine.ToString().Trim() | ConvertFrom-Json -ErrorAction Stop
-        $major = [int]$versionParts.major
-        $minor = [int]$versionParts.minor
-        $patch = [int]$versionParts.micro
-        if ($major -lt 0 -or $minor -lt 0 -or $patch -lt 0) {
-            return $null
-        }
+
+        $version = [version]$match.Groups[1].Value
 
         return [pscustomobject]@{
             Executable = $Executable
             PrefixArguments = @($PrefixArguments)
-            Major = $major
-            Minor = $minor
-            Patch = $patch
-            Text = ('{0}.{1}.{2}' -f $major, $minor, $patch)
+            Major = $version.Major
+            Minor = $version.Minor
+            Patch = $version.Build
+            Text = $version.ToString()
         }
     }
     catch {
+        Write-Warning "Python detection failed: $($_.Exception.Message)"
         return $null
     }
 }
+
 
 function Test-SupportedPython {
     param([object]$PythonInfo)
