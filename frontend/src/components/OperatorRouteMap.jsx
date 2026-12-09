@@ -11,6 +11,10 @@ const getValidCoordinates = (location) => {
   return { latitude, longitude };
 };
 
+const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, char => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+})[char]);
+
 const createCustomIcon = (color, label = '') => {
   return L.divIcon({
     html: `
@@ -93,7 +97,7 @@ export default function OperatorRouteMap({
           <p class="font-bold text-xs ${isOnline ? 'text-blue-600' : 'text-slate-500'}">
             Reported operator location (${isOnline ? 'online' : 'offline'})
           </p>
-          <p class="text-[10px] text-slate-500">Mission Status: ${status}</p>
+          <p class="text-[10px] text-slate-500">Mission Status: ${escapeHtml(status)}</p>
           <p class="text-[9px] text-slate-400">Lat: ${opLat.toFixed(4)}, Lng: ${opLng.toFixed(4)}</p>
         </div>
       `);
@@ -111,8 +115,8 @@ export default function OperatorRouteMap({
       pMarker.bindPopup(`
         <div class="p-1.5 font-sans">
           <p class="font-bold text-xs text-amber-600">Step 1: Machine Pickup</p>
-          <p class="text-[10px] text-slate-600">${pickupLocation.address || 'Machine Owner Yard'}</p>
-          <p class="text-[10px] text-slate-500">Owner: ${pickupLocation.owner_name || 'Owner'}</p>
+          <p class="text-[10px] text-slate-600">${escapeHtml(pickupLocation.address || 'Address unavailable')}</p>
+          <p class="text-[10px] text-slate-500">Owner: ${escapeHtml(pickupLocation.owner_name || 'Owner')}</p>
         </div>
       `);
       layersRef.current.push(pMarker);
@@ -129,8 +133,8 @@ export default function OperatorRouteMap({
       dMarker.bindPopup(`
         <div class="p-1.5 font-sans">
           <p class="font-bold text-xs text-emerald-600">Step 2: Farm Destination</p>
-          <p class="text-[10px] text-slate-600">${destinationLocation.address || "Farmer's Field"}</p>
-          <p class="text-[10px] text-slate-500">Farmer: ${destinationLocation.farmer_name || 'Farmer'}</p>
+          <p class="text-[10px] text-slate-600">${escapeHtml(destinationLocation.address || 'Address unavailable')}</p>
+          <p class="text-[10px] text-slate-500">Farmer: ${escapeHtml(destinationLocation.farmer_name || 'Farmer')}</p>
         </div>
       `);
       layersRef.current.push(dMarker);

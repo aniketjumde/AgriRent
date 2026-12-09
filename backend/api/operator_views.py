@@ -233,6 +233,7 @@ def _operator_is_eligible(profile, booking):
         and profile.user.is_active
         and profile.user.role == 'Operator'
         and booking.equipment.category in (profile.supported_machinery or [])
+        and booking.farm_latitude is not None and booking.farm_longitude is not None
     ):
         return False
     distance_km = haversine_distance(
@@ -242,8 +243,7 @@ def _operator_is_eligible(profile, booking):
     farm_distance_km = haversine_distance(
         booking.equipment.location_latitude,
         booking.equipment.location_longitude,
-        booking.farm_latitude if booking.farm_latitude is not None else booking.equipment.location_latitude,
-        booking.farm_longitude if booking.farm_longitude is not None else booking.equipment.location_longitude,
+        booking.farm_latitude, booking.farm_longitude,
     )
     return distance_km <= profile.service_radius_km and farm_distance_km <= profile.service_radius_km
 
@@ -293,8 +293,8 @@ def dispatch_booking_to_matching_operators(booking, *, selected_operator_id=None
             )
             pickup_lat = locked_booking.equipment.location_latitude
             pickup_lng = locked_booking.equipment.location_longitude
-            destination_lat = locked_booking.farm_latitude if locked_booking.farm_latitude is not None else pickup_lat
-            destination_lng = locked_booking.farm_longitude if locked_booking.farm_longitude is not None else pickup_lng
+            destination_lat = locked_booking.farm_latitude
+            destination_lng = locked_booking.farm_longitude
             destination_address = locked_booking.farm_address or 'Farmer destination (address not provided)'
             expires_at = timezone.now() + timezone.timedelta(minutes=15)
             assignment = OperatorJobAssignment.objects.create(
@@ -471,7 +471,9 @@ def operator_dashboard_jobs_view(request):
         'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP',
         'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS'
     ])
-    upcoming_jobs = all_jobs.filter(status='ACCEPTED')
+    upcoming_jobs = all_jobs.filter(status='ACCEPTED', booking__start_date__gt=timezone.now()).order_by('booking__start_date', 'id')
+    ongoing_jobs = active_in_progress.exclude(pk__in=upcoming_jobs.values('pk')).order_by('booking__start_date', 'id')
+    cancelled_jobs = all_jobs.filter(status='CANCELLED')
     completed_jobs = all_jobs.filter(status='COMPLETED')
     history_jobs = all_jobs.filter(status__in=['COMPLETED', 'REJECTED', 'CANCELLED'])
 
@@ -525,6 +527,8 @@ def operator_dashboard_jobs_view(request):
         'summary': {
             'total_jobs_completed': completed_jobs.count(),
             'active_jobs_count': active_in_progress.count(),
+            'ongoing_jobs_count': ongoing_jobs.count(),
+            'cancelled_jobs_count': cancelled_jobs.count(),
             'upcoming_jobs_count': upcoming_jobs.count(),
             'pending_requests_count': new_requests.count(),
             'total_earnings': 0.0,
@@ -545,8 +549,10 @@ def operator_dashboard_jobs_view(request):
         'new_requests': OperatorJobAssignmentSerializer(new_requests, many=True, context={'request': request}).data,
         'active_jobs': OperatorJobAssignmentSerializer(active_in_progress, many=True, context={'request': request}).data,
         'upcoming_jobs': OperatorJobAssignmentSerializer(upcoming_jobs, many=True, context={'request': request}).data,
-        'completed_jobs': OperatorJobAssignmentSerializer(completed_jobs[:15], many=True, context={'request': request}).data,
-        'history_jobs': OperatorJobAssignmentSerializer(history_jobs[:25], many=True, context={'request': request}).data,
+        'ongoing_jobs': OperatorJobAssignmentSerializer(ongoing_jobs, many=True, context={'request': request}).data,
+        'cancelled_jobs': OperatorJobAssignmentSerializer(cancelled_jobs, many=True, context={'request': request}).data,
+        'completed_jobs': OperatorJobAssignmentSerializer(completed_jobs, many=True, context={'request': request}).data,
+        'history_jobs': OperatorJobAssignmentSerializer(history_jobs, many=True, context={'request': request}).data,
         'nearby_available_jobs': nearby_available,
         'notifications': NotificationSerializer(user_notifications, many=True).data
     })
@@ -586,7 +592,8 @@ def operator_accept_job_view(request, pk):
                 previous_status = assignment.status
                 assignment.status = 'ACCEPTED'
                 assignment.accepted_at = timezone.now()
-                assignment.eta_timestamp = timezone.now() + timezone.timedelta(minutes=assignment.estimated_arrival_minutes)
+                assignment.eta_timestamp = (timezone.now() + timezone.timedelta(minutes=assignment.estimated_arrival_minutes)
+                                            if assignment.estimated_arrival_minutes is not None else None)
                 assignment.save(update_fields=['status', 'accepted_at', 'eta_timestamp'])
                 booking.operator_assigned = profile.user
                 booking.requires_operator = True
@@ -737,6 +744,24 @@ def update_job_status_transition_view(request, pk):
 
             assignment.status = target_status
             assignment.status_notes = note
+            # Recalculate when the target changes from pickup to farm; never carry
+            # a pickup ETA into the next leg, or fabricate a missing waypoint.
+            if target_status in {'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM'}:
+                if (assignment.current_operator_lat is not None and assignment.current_operator_lng is not None
+                        and assignment.destination_latitude is not None and assignment.destination_longitude is not None):
+                    distance = haversine_distance(assignment.current_operator_lat, assignment.current_operator_lng,
+                                                  assignment.destination_latitude, assignment.destination_longitude)
+                    assignment.estimated_travel_distance_km = round(distance, 1)
+                    assignment.estimated_arrival_minutes = max(1, int(distance * 2.4))
+                    assignment.eta_timestamp = now + timezone.timedelta(minutes=assignment.estimated_arrival_minutes)
+                else:
+                    assignment.estimated_travel_distance_km = None
+                    assignment.estimated_arrival_minutes = None
+                    assignment.eta_timestamp = None
+            elif target_status in {'ARRIVED_AT_FARM', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'}:
+                assignment.estimated_travel_distance_km = None
+                assignment.estimated_arrival_minutes = None
+                assignment.eta_timestamp = None
             if target_status == 'ARRIVED_AT_PICKUP':
                 assignment.pickup_arrival_at = now
             elif target_status == 'MACHINE_COLLECTED':
@@ -791,6 +816,7 @@ def update_job_status_transition_view(request, pk):
 
 @api_view(['POST'])
 @permission_classes([permissions.IsAuthenticated])
+@transaction.atomic
 def update_operator_location_view(request, pk):
     """
     Called periodically by operator client to submit live GPS coordinates and update ETA.
@@ -798,7 +824,7 @@ def update_operator_location_view(request, pk):
     """
     user = request.user
     try:
-        assignment = OperatorJobAssignment.objects.select_related('operator').get(pk=pk)
+        assignment = OperatorJobAssignment.objects.select_for_update().select_related('operator').get(pk=pk)
     except OperatorJobAssignment.DoesNotExist:
         return Response({"error": "Job assignment not found."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -838,14 +864,14 @@ def update_operator_location_view(request, pk):
         target_lat = (float(assignment.destination_latitude) if assignment.destination_latitude is not None else None)
         target_lng = (float(assignment.destination_longitude) if assignment.destination_longitude is not None else None)
 
-    if target_lat is None or target_lng is None:
+    if target_lat is None or target_lng is None or assignment.status in {'ARRIVED_AT_FARM', 'IN_PROGRESS'}:
         assignment.estimated_travel_distance_km = None
         assignment.estimated_arrival_minutes = None
         assignment.eta_timestamp = None
-        assignment.save()
+        assignment.save(update_fields=['current_operator_lat', 'current_operator_lng', 'estimated_travel_distance_km', 'estimated_arrival_minutes', 'eta_timestamp'])
         assignment.operator.current_latitude = lat
         assignment.operator.current_longitude = lng
-        assignment.operator.save()
+        assignment.operator.save(update_fields=['current_latitude', 'current_longitude', 'updated_at'])
         return Response({"assignment_id": assignment.id, "status": assignment.status, "current_lat": lat, "current_lng": lng, "estimated_travel_distance_km": None, "estimated_arrival_minutes": None, "eta_timestamp": None})
     dist_km = haversine_distance(lat, lng, target_lat, target_lng)
     assignment.estimated_travel_distance_km = round(dist_km, 1)
@@ -854,12 +880,12 @@ def update_operator_location_view(request, pk):
     eta_minutes = max(1, int(dist_km * 2.4))
     assignment.estimated_arrival_minutes = eta_minutes
     assignment.eta_timestamp = timezone.now() + timezone.timedelta(minutes=eta_minutes)
-    assignment.save()
+    assignment.save(update_fields=['current_operator_lat', 'current_operator_lng', 'estimated_travel_distance_km', 'estimated_arrival_minutes', 'eta_timestamp'])
 
     # Also update operator profile current coords
     assignment.operator.current_latitude = lat
     assignment.operator.current_longitude = lng
-    assignment.operator.save()
+    assignment.operator.save(update_fields=['current_latitude', 'current_longitude', 'updated_at'])
 
     return Response({
         "assignment_id": assignment.id,

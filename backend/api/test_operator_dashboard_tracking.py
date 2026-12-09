@@ -1,0 +1,128 @@
+from datetime import timedelta
+from django.test import TestCase
+from django.utils import timezone
+from rest_framework.test import APIClient
+from api.models import User, Equipment, Booking, OperatorProfile, OperatorJobAssignment
+
+
+class OperatorDashboardTrackingTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.farmer = User.objects.create_user(username='track_farmer', email='track-f@example.test', password='test', role='Farmer')
+        self.owner = User.objects.create_user(username='track_owner', email='track-own@example.test', password='test', role='Owner')
+        self.operator = User.objects.create_user(username='track_op', email='track-op@example.test', password='test', role='Operator')
+        self.other = User.objects.create_user(username='track_other', email='track-other@example.test', password='test', role='Farmer')
+        self.profile = OperatorProfile.objects.create(user=self.operator, verification_status='Verified', is_available=True,
+            is_online=True, current_latitude=18.52, current_longitude=73.85, supported_machinery=['Tractor'], service_radius_km=50)
+        self.equipment = Equipment.objects.create(owner=self.owner, title='Tracking tractor', category='Tractor', description='Test',
+            rental_price_per_hour=500, approval_status='Approved', is_available=True, location_latitude=18.52, location_longitude=73.85)
+
+    def job(self, status, start, **kwargs):
+        booking = Booking.objects.create(farmer=self.farmer, equipment=self.equipment, start_date=start,
+            end_date=start + timedelta(hours=2), total_cost=1000, status='Awaiting Dispatch', requires_operator=True,
+            farm_latitude=18.6, farm_longitude=73.9, operator_assigned=self.operator if status != 'REQUESTED' else None)
+        return OperatorJobAssignment.objects.create(booking=booking, operator=self.profile, status=status,
+            pickup_latitude=18.52, pickup_longitude=73.85, destination_latitude=18.6, destination_longitude=73.9, **kwargs)
+
+    def test_schedule_buckets_counts_and_untruncated_history(self):
+        now = timezone.now()
+        scheduled = self.job('ACCEPTED', now + timedelta(days=3))
+        due = self.job('ACCEPTED', now - timedelta(hours=1))
+        ongoing = self.job('TRAVELLING_TO_FARM', now + timedelta(days=1))
+        completed = [self.job('COMPLETED', now - timedelta(days=i+2)) for i in range(17)]
+        cancelled = self.job('CANCELLED', now + timedelta(days=5))
+        self.client.force_authenticate(self.operator)
+        data = self.client.get('/api/operator/dashboard/').data
+        self.assertEqual([j['id'] for j in data['upcoming_jobs']], [scheduled.id])
+        self.assertEqual({j['id'] for j in data['ongoing_jobs']}, {due.id, ongoing.id})
+        self.assertEqual(len(data['completed_jobs']), len(completed))
+        self.assertEqual([j['id'] for j in data['cancelled_jobs']], [cancelled.id])
+        self.assertEqual(data['summary']['active_jobs_count'], len(data['active_jobs']))
+        self.assertEqual(data['summary']['upcoming_jobs_count'], 1)
+        self.assertEqual(data['summary']['total_jobs_completed'], 17)
+        self.assertEqual(data['upcoming_jobs'][0]['booking_id'], scheduled.booking_id)
+
+    def test_tracking_permissions_location_and_missing_destination(self):
+        job = self.job('ACCEPTED', timezone.now() + timedelta(days=2), current_operator_lat=None, current_operator_lng=None)
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.get(f'/api/operator/jobs/{job.id}/tracking/').status_code, 403)
+        self.assertEqual(self.client.post(f'/api/operator/jobs/{job.id}/location/', {'latitude': 18.5, 'longitude': 73.8}, format='json').status_code, 403)
+        self.client.force_authenticate(self.operator)
+        response = self.client.post(f'/api/operator/jobs/{job.id}/location/', {'latitude': 18.5, 'longitude': 73.8}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNotNone(response.data['estimated_arrival_minutes'])
+        job.refresh_from_db()
+        self.assertEqual(float(job.current_operator_lat), 18.5)
+        self.client.force_authenticate(self.farmer)
+        tracking = self.client.get(f'/api/operator/jobs/{job.id}/tracking/')
+        self.assertEqual(tracking.status_code, 200)
+        self.assertEqual(tracking.data['operator']['current_latitude'], 18.5)
+        job.status = 'MACHINE_COLLECTED'
+        job.destination_latitude = None
+        job.destination_longitude = None
+        job.save()
+        self.client.force_authenticate(self.operator)
+        response = self.client.post(f'/api/operator/jobs/{job.id}/location/', {'latitude': 18.51, 'longitude': 73.81}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.data['estimated_arrival_minutes'])
+        job.refresh_from_db()
+        self.assertIsNone(job.eta_timestamp)
+
+    def test_accept_without_eta_and_reject_overlapping_offer(self):
+        now = timezone.now()
+        first = self.job('REQUESTED', now + timedelta(days=2), estimated_arrival_minutes=None, expires_at=now+timedelta(minutes=10))
+        self.client.force_authenticate(self.operator)
+        result = self.client.post(f'/api/operator/jobs/{first.id}/accept/')
+        self.assertEqual(result.status_code, 200, result.data)
+        first.refresh_from_db()
+        self.assertIsNone(first.eta_timestamp)
+        second = self.job('REQUESTED', now + timedelta(days=2, hours=1), expires_at=now+timedelta(minutes=10))
+        result = self.client.post(f'/api/operator/jobs/{second.id}/accept/')
+        self.assertEqual(result.status_code, 409)
+        second.refresh_from_db()
+        self.assertEqual(second.status, 'REQUESTED')
+
+    def test_expired_offer_is_not_presented(self):
+        job = self.job('REQUESTED', timezone.now() + timedelta(days=2), expires_at=timezone.now()-timedelta(seconds=1))
+        self.client.force_authenticate(self.operator)
+        response = self.client.get('/api/operator/dashboard/')
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(job.id, [item['id'] for item in response.data['new_requests']])
+        job.refresh_from_db()
+        self.assertEqual(job.status, 'CANCELLED')
+
+    def test_transition_retargets_eta_and_synchronizes_booking(self):
+        job = self.job('ARRIVED_AT_PICKUP', timezone.now() + timedelta(days=2),
+            current_operator_lat=18.52, current_operator_lng=73.85, estimated_arrival_minutes=2)
+        self.client.force_authenticate(self.operator)
+        response = self.client.patch(f'/api/operator/jobs/{job.id}/status/', {'status': 'MACHINE_COLLECTED'}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        job.refresh_from_db()
+        job.booking.refresh_from_db()
+        self.assertEqual(job.booking.status, 'In Transit')
+        self.assertGreater(job.estimated_travel_distance_km, 0)
+        self.assertGreater(job.estimated_arrival_minutes, 2)
+        self.client.force_authenticate(self.farmer)
+        tracking = self.client.get(f'/api/operator/jobs/{job.id}/tracking/')
+        self.assertEqual(tracking.data['status'], 'MACHINE_COLLECTED')
+        self.client.force_authenticate(self.owner)
+        self.assertEqual(self.client.get(f'/api/operator/jobs/{job.id}/tracking/').status_code, 200)
+
+    def test_legacy_booking_without_farm_coordinates_is_not_dispatched(self):
+        from ai.job_matcher import rank_matching_operators_for_booking
+        from api.operator_views import _operator_is_eligible
+        start = timezone.now() + timedelta(days=10)
+        booking = Booking.objects.create(farmer=self.farmer, equipment=self.equipment, start_date=start,
+            end_date=start + timedelta(hours=2), total_cost=1000, status='Approved', requires_operator=True,
+            farm_latitude=None, farm_longitude=None)
+        self.assertFalse(_operator_is_eligible(self.profile, booking))
+        self.assertEqual(rank_matching_operators_for_booking(booking), [])
+
+    def test_eta_clears_after_arrival_even_if_further_location_is_reported(self):
+        job = self.job('ARRIVED_AT_FARM', timezone.now() + timedelta(days=2), estimated_arrival_minutes=20)
+        self.client.force_authenticate(self.operator)
+        result = self.client.post(f'/api/operator/jobs/{job.id}/location/', {'latitude': 18.6, 'longitude': 73.9}, format='json')
+        self.assertEqual(result.status_code, 200)
+        self.assertIsNone(result.data['estimated_arrival_minutes'])
+        job.refresh_from_db()
+        self.assertIsNone(job.eta_timestamp)

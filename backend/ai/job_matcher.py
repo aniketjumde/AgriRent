@@ -37,8 +37,12 @@ def rank_matching_operators_for_booking(booking, max_results=5, exclude_operator
     equipment = booking.equipment
     pickup_lat = float(equipment.location_latitude)
     pickup_lng = float(equipment.location_longitude)
-    farm_lat = float(booking.farm_latitude) if booking.farm_latitude is not None else pickup_lat
-    farm_lng = float(booking.farm_longitude) if booking.farm_longitude is not None else pickup_lng
+    # A missing destination is not the pickup location. Do not dispatch a
+    # route whose service radius cannot be checked (legacy bookings may lack it).
+    if booking.farm_latitude is None or booking.farm_longitude is None:
+        return []
+    farm_lat = float(booking.farm_latitude)
+    farm_lng = float(booking.farm_longitude)
     machine_to_farm_km = haversine_distance(pickup_lat, pickup_lng, farm_lat, farm_lng)
     machinery_type = equipment.category
 
