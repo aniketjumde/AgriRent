@@ -1,7 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { X, CheckCircle, Shield, Award, Fuel, MapPin, Star, Calendar, Clock, Truck, UserCheck, AlertCircle, ShoppingBag, RefreshCw, Zap } from 'lucide-react';
 
-export default function EquipmentDetailDrawer({
+export default function EquipmentDetailDrawer(props) {
+  return props.equipment ? <EquipmentDetailContent {...props} /> : null;
+}
+
+function EquipmentDetailContent({
   equipment,
   userLocation,
   onClose,
@@ -9,8 +13,6 @@ export default function EquipmentDetailDrawer({
   onDirectBook,
   apiFetch
 }) {
-  if (!equipment) return null;
-
   const [farmingOperation, setFarmingOperation] = useState('Land Preparation / Plowing');
   const [acreage, setAcreage] = useState(2.0);
   const [rentalType, setRentalType] = useState('hourly'); // 'hourly' or 'daily'

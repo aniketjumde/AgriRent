@@ -1,19 +1,29 @@
-# API testing report
+# Booking API testing report
 
-## Executed locally
+## Executed in an isolated environment
 
-| Check | Result | Scope |
-| --- | --- | --- |
-| `cd backend && AGRIRENT_TEST_MODE=1 ../.venv/bin/python manage.py test api --noinput` | 73 passed | Django temporary test database; run before one additional test was added. Naive datetime fixture warnings. |
-| `cd backend && AGRIRENT_TEST_MODE=1 ../.venv/bin/python manage.py test api.test_booking_security --noinput` | 6 passed | Includes added null tracking/waypoint test, privacy, damage and availability. |
-| `cd backend && ../.venv/bin/python manage.py check` | Passed | Django configuration check. |
-| `cd backend && ../.venv/bin/python manage.py makemigrations --check --dry-run` | No changes detected | Model/migration consistency, not a deployment migration. |
-| `cd frontend && npm run build` | Passed | Vite warns about a JavaScript chunk exceeding 500 kB. |
+No production database or live payments were used. Django tests ran against an in-memory SQLite test database; the Postman and migration exercises used separate disposable SQLite databases. SQLite is not a substitute for PostgreSQL locking or production RLS.
 
-Prior mock API checks exercised quote total, creation, reuse rejection and batch atomicity; they were not browser UI or backend end-to-end tests. Frontend lint previously reported 164 errors and 19 warnings and has not been rerun in the final verification.
+| Check | Actual result |
+| --- | --- |
+| `AGRIRENT_TEST_MODE=1 ../.venv/bin/python manage.py test api --noinput` (from `backend`) | **75 passed**. Several existing fixtures emitted naive-datetime warnings. The default `manage.py test` discovered zero tests in this layout; the `api` label is required. |
+| Equipment-only lifecycle regression | A new API test obtained a quote, created a booking, approved it, advanced through transit/arrival, verified service could not start without a captured payment record, then injected a captured transaction fixture and completed/closed it. This is not provider payment verification. |
+| Operator lifecycle | Existing automated test exercises quote/create, owner approval, dispatch, operator acceptance, location update and milestones through completion. It injects a captured transaction fixture before service; it does not execute a provider payment. |
+| Security and payment tests | Suite includes expired/used quote, authorization and location privacy, cancellation, failure/refund, webhook signature and duplicate-event/capture cases. Payment gateway calls are mocked and webhook signatures generated locally; this is not a Razorpay test-mode integration. |
+| Postman collection via Newman against disposable local Django server | Initial run: 1/7 assertions passed; trailing slashes were lost by the collection URL path serialization. Fixed collection, reran: **7/7 assertions passed** for quote, creation, quote reuse, operator availability (missing/present coordinates), missing nearby coordinates, and damage 501. Checked DB: booking Pending, quote consumed, quoted total matched, operator online with submitted coordinates. This collection is a smoke subset, not every booking API. |
+| Migration 0014–0017, isolated SQLite database migrated from 0013 | Passed: fixtures with duplicate active assignments retained the assigned operator's ACCEPTED assignment, cancelled the other, cleared Held escrow label to N/A, and set operators offline. The partial uniqueness constraint rejected a new duplicate active assignment. Existing default coordinates remained; they need audit. No deployed database was changed. |
+| Django `check` and `makemigrations --check --dry-run` | Passed; no model changes detected. |
+| `npm run build` | Passed; main JS chunk warning (>500 kB). |
+| `npm run lint` | **Failed: 131 errors, 17 warnings** (initial run: 159 errors, 17 warnings). Fixed conditional hooks in the equipment drawer, undefined operator chat handlers/icons, and Vite's Node globals; remaining issues were not suppressed and require further work. |
 
-## Manual Postman collection
+## Not verified / blockers
 
-Import `AgriRent.postman_collection.json`; configure `base_url` (including `/api`), a Farmer JWT, a separate Operator JWT, an approved equipment ID, farm coordinates/address and (for damage tests) a booking ID belonging to the Farmer. Use a disposable test environment; requests can create real bookings. Generate and review a new quote before creating a booking. The quote request sets future dates and stores its returned ID; the create request uses the same ID and equipment. Change test coordinates to real test data. The negative online request expects 400; damage expects 501 only for an authorized participant. Do not use provider/payment endpoints against production as a smoke test.
+- Actual browser E2E was attempted using Playwright and Chromium, but the browser could not start because the environment lacks `libnspr4.so`, `libnss3.so` and `libnssutil3.so`. No claim is made for rendered location selection, checkout, owner/operator UI, or payment/completion E2E. Operator chat and drawer fixes compiled but have not been browser-tested.
+- No Razorpay test keys were available and outbound network access does not include Razorpay. No test-mode orders, captures, refunds, webhook delivery or real duplicate-payment provider behavior were executed. Existing local mock/signature tests are not equivalent.
+- Real simultaneous booking or assignment races were not exercised against PostgreSQL; SQLite's locking behavior differs. The migration fixture verified the assignment uniqueness constraint but not concurrent transaction behavior. All booking-related endpoints and all request/response combinations were not exhaustively executed.
+- The Farmer UI requires explicit acceptance of the current quote. The backend currently treats submitting a quote ID as acceptance and does not persist an independent consent flag. Browser confirmation and bypass resistance remain unverified; do not represent this as server-enforced explicit consent.
+- Production migrations, production RLS, real geolocation, production provider behavior, and deployment remain unverified. Migration 0015 takes all existing operators offline; review data and deployment impact first.
 
-The collection is supplied as executable examples, **not executed** and not proof of production behavior. Real payment capture, refunds, webhooks, production migrations, database RLS, concurrent production load, browser GPS and rendered UI have not been verified. Server-side booking currently has no independent consent flag: the UI collects explicit quote acceptance while the API treats submission of the quote ID as acceptance.
+## Reproducing the collection
+
+Import `AgriRent.postman_collection.json` and use disposable Farmer and Operator accounts, an approved equipment listing and a local test database. Set `base_url`, tokens, equipment ID and farm location/address. Review the quote before the create request. The collection creates a booking and changes operator availability. Never point it at production for testing.
