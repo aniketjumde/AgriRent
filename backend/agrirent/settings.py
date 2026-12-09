@@ -260,3 +260,8 @@ else:
 RAZORPAY_KEY_ID = os.environ.get('RAZORPAY_KEY_ID', '').strip()
 RAZORPAY_KEY_SECRET = os.environ.get('RAZORPAY_KEY_SECRET', '').strip()
 RAZORPAY_WEBHOOK_SECRET = os.environ.get('RAZORPAY_WEBHOOK_SECRET', '').strip()
+
+# Nominatim-compatible provider. Deployments with significant usage should use
+# their own compliant service; all app instances must share the same database gate.
+GEOCODING_BASE_URL = os.environ.get('GEOCODING_BASE_URL', 'https://nominatim.openstreetmap.org').strip()
+GEOCODING_USER_AGENT = os.environ.get('GEOCODING_USER_AGENT', 'AgriRent/1.0 (https://github.com/aniketjumde/AgriRent)').strip()

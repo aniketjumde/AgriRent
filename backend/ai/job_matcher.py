@@ -109,12 +109,15 @@ def rank_matching_operators_for_booking(booking, max_results=5, exclude_operator
         scored_operators.append({
             'operator': op,
             'distance_km': round(dist_km, 1),
+            '_distance_for_sort': dist_km,
             'distance_to_farm_km': round(machine_to_farm_km, 1),
             'estimated_travel_minutes': max(5, int((dist_km + machine_to_farm_km) * 3)), # approx 20 km/h rural speed
             'score': total_score,
             'machinery_match': (machinery_type in supported)
         })
 
-    # Sort descending by score
-    scored_operators.sort(key=lambda x: x['score'], reverse=True)
+    # Dispatch the closest eligible operator; score is a tie-breaker.
+    scored_operators.sort(key=lambda x: (x['_distance_for_sort'], -x['score'], x['operator'].id))
+    for candidate in scored_operators:
+        candidate.pop('_distance_for_sort')
     return scored_operators[:max_results]

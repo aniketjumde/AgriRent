@@ -1128,7 +1128,7 @@ export default function OperatorDashboard() {
                         )}
 
                         {/* Step 6: Start Work */}
-                        {selectedJob.status === 'ARRIVED_AT_FARM' && (
+                        {selectedJob.status === 'ARRIVED_AT_FARM' && selectedJob.actions?.start?.allowed && (
                           <button
                             onClick={() => handleStatusTransition('IN_PROGRESS', 'Field work and machine operation underway.')}
                             disabled={actionLoading}

@@ -253,6 +253,10 @@ class OperatorModuleTests(TestCase):
         booking.paid_at = timezone.now()
         booking.save(update_fields=['payment_status', 'razorpay_order_id', 'razorpay_payment_id', 'paid_at'])
 
+        booking.start_date = timezone.now() - timezone.timedelta(minutes=1)
+        booking.end_date = timezone.now() + timezone.timedelta(hours=1)
+        booking.save(update_fields=['start_date', 'end_date'])
+
         # Step 4 -> IN_PROGRESS & COMPLETED
         step6 = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status': 'IN_PROGRESS'})
         self.assertEqual(step6.status_code, status.HTTP_200_OK)

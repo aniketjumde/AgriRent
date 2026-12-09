@@ -1,0 +1,55 @@
+"""Shared booking actions; authorization and final checks remain server-side."""
+from django.utils import timezone
+from .models import PaymentTransaction
+
+PAYABLE_STATES = {'Approved', 'Awaiting Dispatch', 'In Transit', 'Arrived'}
+ACCEPTED_STATES = {'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM'}
+
+
+def verified_capture(booking):
+    return PaymentTransaction.objects.filter(booking=booking, status='Captured').exclude(error_code='DUPLICATE_CAPTURE').exists()
+
+
+def payment_reason(booking):
+    if booking.payment_status in {'Captured', 'Authorized', 'Refund Pending', 'Refunded'} or booking.payment_transactions.filter(status__in=['Captured', 'Authorized', 'Refund Pending', 'Refunded']).exists():
+        return 'This booking already has a paid or unsettled payment.'
+    if booking.status not in PAYABLE_STATES:
+        return 'Payment is available only after owner approval and before service starts.'
+    if booking.requires_operator and (not booking.operator_assigned_id or not booking.operator_assignments.filter(
+        operator__user_id=booking.operator_assigned_id, status__in=ACCEPTED_STATES
+    ).exists()):
+        return 'The requested Operator must accept before payment.'
+    return ''
+
+
+def start_reason(booking):
+    if booking.status != 'Arrived':
+        return 'Service can start after arrival at the farm.'
+    if not verified_capture(booking):
+        return 'A verified captured payment is required before service can start.'
+    now = timezone.now()
+    if booking.start_date >= booking.end_date or not booking.start_date <= now < booking.end_date:
+        return 'Service can start only during the booked time window.'
+    if booking.requires_operator and (not booking.operator_assigned_id or not booking.operator_assignments.filter(
+        operator__user_id=booking.operator_assigned_id, status='ARRIVED_AT_FARM'
+    ).exists()):
+        return 'The assigned Operator must arrive at the farm before starting service.'
+    return ''
+
+
+def booking_actions(booking, user):
+    role = getattr(user, 'role', None)
+    farmer = role == 'Farmer' and booking.farmer_id == user.id
+    owner = role == 'Owner' and booking.equipment.owner_id == user.id
+    operator = role == 'Operator' and booking.operator_assigned_id == user.id
+    admin = role == 'Admin'
+    pay_error = payment_reason(booking)
+    start_error = start_reason(booking)
+    can_start_actor = (operator or admin) if booking.requires_operator else (farmer or owner or admin)
+    can_dispatch = bool((owner or admin) and booking.requires_operator and not booking.operator_assigned_id and booking.status in {'Approved', 'Awaiting Dispatch'})
+    return {
+        'pay': {'allowed': bool((farmer or admin) and not pay_error), 'reason': pay_error or ('' if farmer or admin else 'Only the booking Farmer can pay.')},
+        'start': {'allowed': bool(can_start_actor and not start_error), 'reason': start_error or ('' if can_start_actor else 'You cannot start this booking.')},
+        'request_operator': {'allowed': can_dispatch},
+        'payment_verified': verified_capture(booking),
+    }

@@ -730,6 +730,12 @@ def update_job_status_transition_view(request, pk):
             if assignment.expires_at and assignment.expires_at <= timezone.now() and current_status == 'REQUESTED':
                 return Response({"error": "This operator offer has expired."}, status=status.HTTP_410_GONE)
 
+            if target_status == 'IN_PROGRESS':
+                from .booking_eligibility import start_reason
+                reason = start_reason(booking)
+                if reason:
+                    return Response({'error': reason}, status=status.HTTP_409_CONFLICT)
+
             note = str(request.data.get('note') or '')[:1000]
             now = timezone.now()
             if ('latitude' in request.data) != ('longitude' in request.data):

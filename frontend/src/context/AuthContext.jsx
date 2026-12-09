@@ -3067,17 +3067,21 @@ const mockApiRouter = async (endpoint, options = {}) => {
   // 27. Nearby Equipment Mock Handler
   if (cleanEndpoint.startsWith('/api/equipment/nearby/') && method === 'GET') {
     const urlObj = new URL('http://localhost' + endpoint);
-    const lat = parseFloat(urlObj.searchParams.get('lat') || 11.0168);
-    const lng = parseFloat(urlObj.searchParams.get('lng') || 76.9558);
+    const latValue = urlObj.searchParams.get('lat');
+    const lngValue = urlObj.searchParams.get('lng');
+    if (latValue === null || lngValue === null || !latValue.trim() || !lngValue.trim()) throw new Error('lat and lng are required.');
+    const lat = Number(latValue);
+    const lng = Number(lngValue);
+    if (!Number.isFinite(lat) || Math.abs(lat) > 90 || !Number.isFinite(lng) || Math.abs(lng) > 180) throw new Error('Coordinates are out of range.');
     const radius = parseFloat(urlObj.searchParams.get('radius') || 50);
     const category = (urlObj.searchParams.get('category') || '').toLowerCase();
     const search = (urlObj.searchParams.get('search') || '').toLowerCase();
     const maxPrice = parseFloat(urlObj.searchParams.get('max_price') || 999999);
     const avail = urlObj.searchParams.get('availability') || 'all';
 
-    let list = (db.equipment || []).filter(eq => eq.approval_status === 'Approved').map(eq => {
-      const eqLat = parseFloat(eq.location_latitude || 11.0168);
-      const eqLng = parseFloat(eq.location_longitude || 76.9558);
+    let list = (db.equipment || []).filter(eq => eq.approval_status === 'Approved' && eq.location_latitude != null && eq.location_longitude != null && String(eq.location_latitude).trim() !== '' && String(eq.location_longitude).trim() !== '' && Number.isFinite(Number(eq.location_latitude)) && Math.abs(Number(eq.location_latitude)) <= 90 && Number.isFinite(Number(eq.location_longitude)) && Math.abs(Number(eq.location_longitude)) <= 180).map(eq => {
+      const eqLat = Number(eq.location_latitude);
+      const eqLng = Number(eq.location_longitude);
       const dLat = (eqLat - lat) * Math.PI / 180;
       const dLng = (eqLng - lng) * Math.PI / 180;
       const a = Math.sin(dLat/2)**2 + Math.cos(lat*Math.PI/180) * Math.cos(eqLat*Math.PI/180) * Math.sin(dLng/2)**2;

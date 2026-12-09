@@ -409,3 +409,8 @@ class PaymentTransaction(models.Model):
 
     def __str__(self):
         return f"Payment #{self.id}: Booking #{self.booking_id} - ₹{self.amount} ({self.status})"
+
+
+class GeocodingRateLimit(models.Model):
+    """Shared provider request gate; contains no location or personal data."""
+    next_allowed_at = models.DateTimeField()

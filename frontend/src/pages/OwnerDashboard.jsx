@@ -142,6 +142,8 @@ export default function OwnerDashboard() {
         try {
           const updatedNotifications = await apiFetch('/api/notifications/');
           if (!disposed) setNotifications(updatedNotifications || []);
+          const updatedBookings = await apiFetch('/api/bookings/');
+          if (!disposed) setBookings(updatedBookings || []);
         } catch (notificationError) {
           console.warn('Could not refresh owner approval notifications:', notificationError);
         }
@@ -720,11 +722,11 @@ export default function OwnerDashboard() {
                     </div>
                     <p className="text-slate-500 font-medium">Farmer: <strong className="text-slate-700 dark:text-slate-300">{b.farmer_name}</strong></p>
                     <p className="text-slate-450">Dates: {new Date(b.start_date).toLocaleDateString()} to {new Date(b.end_date).toLocaleDateString()} • Option: <strong>{b.delivery_option}</strong></p>
-                    {b.notes && <p className="text-slate-450">Notes: <span className="italic">"{b.notes}"</span></p>}
+                    {b.status === 'Arrived' && b.actions?.start?.reason && <p className="text-slate-450">{b.actions.start.reason}</p>}
                     <p className="text-slate-400">Booking ID: <strong className="text-slate-700 dark:text-slate-350">#AGR-{b.id}</strong></p>
                   </div>
                   <div className="flex gap-2">
-                    {['Approved', 'In Progress'].includes(b.status) && !b.operator_assigned && (
+                    {b.actions?.request_operator?.allowed && (
                       <button
                         onClick={() => handleRequestOperator(b.id)}
                         className="px-2.5 py-1.5 bg-blue-50 dark:bg-blue-950/20 text-blue-600 dark:text-blue-400 rounded-lg hover:bg-blue-600 hover:text-white transition-all text-xs font-bold flex items-center gap-1"
@@ -738,7 +740,7 @@ export default function OwnerDashboard() {
                         ✓ Operator Assigned
                       </span>
                     )}
-                    {!b.requires_operator && ['Approved', 'In Transit', 'Arrived'].includes(b.status) && (
+                    {!b.requires_operator && (['Approved', 'In Transit'].includes(b.status) || (b.status === 'Arrived' && b.actions?.start?.allowed)) && (
                       <button
                         onClick={() => handleBookingStatus(b.id, b.status === 'Approved' ? 'In Transit' : b.status === 'In Transit' ? 'Arrived' : 'In Progress')}
                         className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-750 text-white rounded-lg text-xs font-bold transition-all shadow-sm"
