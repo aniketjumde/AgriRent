@@ -18,7 +18,7 @@ from .serializers import (
 )
 from .workflow_service import (
     resolve_booking_escrow_status, sync_booking_status_from_assignment,
-    BookingTransitionError, _release_operator_availability,
+    BookingTransitionError, _release_operator_availability, TERMINAL_BOOKING_STATUSES,
 )
 from .booking_services import BookingWorkflowError, parse_bool
 from ai.job_matcher import rank_matching_operators_for_booking, haversine_distance
@@ -251,7 +251,7 @@ def _operator_is_eligible(profile, booking):
 def dispatch_booking_to_matching_operators(booking, *, selected_operator_id=None):
     """Atomically reserve a date-specific operator offer using the Farmer's choice or ranking."""
     with transaction.atomic():
-        locked_booking = Booking.objects.select_for_update().select_related(
+        locked_booking = Booking.objects.select_for_update(of=('self',)).select_related(
             'equipment', 'equipment__owner', 'farmer', 'selected_operator_profile', 'quote_snapshot',
         ).get(pk=booking.pk)
         if locked_booking.status not in {'Approved', 'Awaiting Dispatch'} or not locked_booking.requires_operator:
@@ -275,7 +275,7 @@ def dispatch_booking_to_matching_operators(booking, *, selected_operator_id=None
             return None
 
         for candidate in ranked:
-            profile = OperatorProfile.objects.select_for_update().select_related('user').get(pk=candidate['operator'].pk)
+            profile = OperatorProfile.objects.select_for_update(of=('self',)).select_related('user').get(pk=candidate['operator'].pk)
             if not _operator_is_eligible(profile, locked_booking):
                 continue
             if _operator_schedule_conflict(profile, locked_booking):
@@ -342,8 +342,12 @@ def _expire_assignment_and_redispatch(assignment_id):
     booking_id = None
     with transaction.atomic():
         try:
-            assignment = OperatorJobAssignment.objects.select_for_update().select_related('booking').get(pk=assignment_id)
-        except OperatorJobAssignment.DoesNotExist:
+            booking_id = OperatorJobAssignment.objects.values_list('booking_id', flat=True).get(pk=assignment_id)
+            booking = Booking.objects.select_for_update().get(pk=booking_id)
+            assignment = OperatorJobAssignment.objects.select_for_update().get(pk=assignment_id, booking_id=booking_id)
+        except (OperatorJobAssignment.DoesNotExist, Booking.DoesNotExist):
+            return False
+        if booking.status in TERMINAL_BOOKING_STATUSES:
             return False
         if assignment.status != 'REQUESTED' or not assignment.expires_at or assignment.expires_at > timezone.now():
             return False
@@ -355,7 +359,6 @@ def _expire_assignment_and_redispatch(assignment_id):
             assignment=assignment, from_status='REQUESTED', to_status='CANCELLED', note=assignment.status_notes
         )
         booking_id = assignment.booking_id
-        booking = Booking.objects.select_for_update().get(pk=booking_id)
         should_retry = booking.status == 'Awaiting Dispatch' and not booking.selected_operator_profile_id
     if booking_id and should_retry:
         dispatch_booking_to_matching_operators(Booking.objects.get(pk=booking_id))
@@ -398,7 +401,7 @@ def find_matching_operators_view(request, booking_id):
         return Response({"error": "Only the equipment Owner or Admin can dispatch an operator."}, status=status.HTTP_403_FORBIDDEN)
     try:
         with transaction.atomic():
-            locked_booking = Booking.objects.select_for_update().select_related(
+            locked_booking = Booking.objects.select_for_update(of=('self',)).select_related(
                 'equipment', 'equipment__owner', 'farmer', 'selected_operator_profile'
             ).get(pk=booking_id)
             if locked_booking.status not in {'Approved', 'Awaiting Dispatch'}:
@@ -457,7 +460,7 @@ def operator_dashboard_jobs_view(request):
 
     expired_offers = list(OperatorJobAssignment.objects.filter(
         operator=profile, status='REQUESTED', expires_at__lte=timezone.now()
-    ).values_list('id', flat=True))
+    ).exclude(booking__status__in=TERMINAL_BOOKING_STATUSES).values_list('id', flat=True))
     for expired_id in expired_offers:
         _expire_assignment_and_redispatch(expired_id)
 
@@ -466,16 +469,18 @@ def operator_dashboard_jobs_view(request):
     ).order_by('-requested_at')
 
     # Job buckets
-    new_requests = all_jobs.filter(status='REQUESTED')
-    active_in_progress = all_jobs.filter(status__in=[
+    nonterminal_jobs = all_jobs.exclude(booking__status__in=TERMINAL_BOOKING_STATUSES)
+    review_jobs = all_jobs.filter(booking__status__in=TERMINAL_BOOKING_STATUSES, status__in=OP_ACTIVE_ASSIGNMENT_STATES)
+    new_requests = nonterminal_jobs.filter(status='REQUESTED')
+    active_in_progress = nonterminal_jobs.filter(status__in=[
         'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP',
         'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS'
     ])
-    upcoming_jobs = all_jobs.filter(status='ACCEPTED', booking__start_date__gt=timezone.now()).order_by('booking__start_date', 'id')
+    upcoming_jobs = nonterminal_jobs.filter(status='ACCEPTED', booking__start_date__gt=timezone.now()).order_by('booking__start_date', 'id')
     ongoing_jobs = active_in_progress.exclude(pk__in=upcoming_jobs.values('pk')).order_by('booking__start_date', 'id')
     cancelled_jobs = all_jobs.filter(status='CANCELLED')
     completed_jobs = all_jobs.filter(status='COMPLETED')
-    history_jobs = all_jobs.filter(status__in=['COMPLETED', 'REJECTED', 'CANCELLED'])
+    history_jobs = all_jobs.filter(Q(status__in=['COMPLETED', 'REJECTED', 'CANCELLED']) | Q(booking__status__in=TERMINAL_BOOKING_STATUSES, status__in=OP_ACTIVE_ASSIGNMENT_STATES))
 
     # Earnings are shown only when a provider-verified capture exists. The app
     # does not integrate owner/operator payout settlement, so paid-out totals stay zero.
@@ -494,8 +499,8 @@ def operator_dashboard_jobs_view(request):
         'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED',
         'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS', 'COMPLETED'
     ]
-    total_assigned_count = all_jobs.exclude(status='CANCELLED').count()
-    accepted_count = all_jobs.filter(status__in=accepted_states).count()
+    total_assigned_count = all_jobs.exclude(status='CANCELLED').exclude(pk__in=review_jobs.values('pk')).count()
+    accepted_count = all_jobs.filter(status__in=accepted_states).exclude(pk__in=review_jobs.values('pk')).count()
     acceptance_rate = round((accepted_count / total_assigned_count * 100), 1) if total_assigned_count > 0 else 100.0
     completion_rate = round((completed_jobs.count() / accepted_count * 100), 1) if accepted_count > 0 else 100.0
 
@@ -529,6 +534,7 @@ def operator_dashboard_jobs_view(request):
             'active_jobs_count': active_in_progress.count(),
             'ongoing_jobs_count': ongoing_jobs.count(),
             'cancelled_jobs_count': cancelled_jobs.count(),
+            'reconciliation_required_count': review_jobs.count(),
             'upcoming_jobs_count': upcoming_jobs.count(),
             'pending_requests_count': new_requests.count(),
             'total_earnings': 0.0,
@@ -553,6 +559,7 @@ def operator_dashboard_jobs_view(request):
         'cancelled_jobs': OperatorJobAssignmentSerializer(cancelled_jobs, many=True, context={'request': request}).data,
         'completed_jobs': OperatorJobAssignmentSerializer(completed_jobs, many=True, context={'request': request}).data,
         'history_jobs': OperatorJobAssignmentSerializer(history_jobs, many=True, context={'request': request}).data,
+        'review_jobs': OperatorJobAssignmentSerializer(review_jobs, many=True, context={'request': request}).data,
         'nearby_available_jobs': nearby_available,
         'notifications': NotificationSerializer(user_notifications, many=True).data
     })
@@ -568,11 +575,12 @@ def operator_accept_job_view(request, pk):
     expired = False
     try:
         with transaction.atomic():
-            assignment = OperatorJobAssignment.objects.select_for_update().select_related(
+            booking_id = OperatorJobAssignment.objects.values_list('booking_id', flat=True).get(pk=pk)
+            booking = Booking.objects.select_for_update(of=('self',)).select_related('equipment', 'equipment__owner', 'farmer').get(pk=booking_id)
+            assignment = OperatorJobAssignment.objects.select_for_update(of=('self',)).select_related(
                 'booking', 'booking__equipment', 'booking__equipment__owner', 'booking__farmer', 'operator', 'operator__user'
-            ).get(pk=pk)
-            booking = Booking.objects.select_for_update().select_related('equipment', 'equipment__owner', 'farmer').get(pk=assignment.booking_id)
-            profile = OperatorProfile.objects.select_for_update().select_related('user').get(pk=assignment.operator_id)
+            ).get(pk=pk, booking_id=booking_id)
+            profile = OperatorProfile.objects.select_for_update(of=('self',)).select_related('user').get(pk=assignment.operator_id)
             if request.user.role != 'Admin' and profile.user_id != request.user.id:
                 return Response({"error": "Unauthorized to accept this assignment."}, status=status.HTTP_403_FORBIDDEN)
             if assignment.status != 'REQUESTED':
@@ -639,11 +647,15 @@ def operator_reject_job_view(request, pk):
     retry_booking_id = None
     try:
         with transaction.atomic():
-            assignment = OperatorJobAssignment.objects.select_for_update().select_related(
+            booking_id = OperatorJobAssignment.objects.values_list('booking_id', flat=True).get(pk=pk)
+            booking = Booking.objects.select_for_update(of=('self',)).get(pk=booking_id)
+            assignment = OperatorJobAssignment.objects.select_for_update(of=('self',)).select_related(
                 'booking', 'booking__equipment', 'booking__equipment__owner', 'booking__farmer', 'operator', 'operator__user'
-            ).get(pk=pk)
+            ).get(pk=pk, booking_id=booking_id)
             if request.user.role != 'Admin' and assignment.operator.user_id != request.user.id:
                 return Response({"error": "Unauthorized to decline this assignment."}, status=status.HTTP_403_FORBIDDEN)
+            if booking.status in TERMINAL_BOOKING_STATUSES:
+                return Response({"error": "Booking is terminal; this assignment requires reconciliation."}, status=status.HTTP_409_CONFLICT)
             if assignment.status != 'REQUESTED':
                 return Response({"error": f"Only a REQUESTED job can be declined; current state is '{assignment.status}'."}, status=status.HTTP_409_CONFLICT)
             assignment.status = 'REJECTED'
@@ -654,7 +666,6 @@ def operator_reject_job_view(request, pk):
                 assignment=assignment, from_status='REQUESTED', to_status='REJECTED',
                 note=f"Declined by operator: {reason}",
             )
-            booking = Booking.objects.select_for_update().get(pk=assignment.booking_id)
             if booking.status == 'Awaiting Dispatch' and not booking.selected_operator_profile_id:
                 retry_booking_id = booking.pk
             for recipient in (booking.farmer, booking.equipment.owner):
@@ -701,18 +712,21 @@ def update_job_status_transition_view(request, pk):
         return Response({"error": "Field 'status' is required."}, status=status.HTTP_400_BAD_REQUEST)
     try:
         with transaction.atomic():
-            assignment = OperatorJobAssignment.objects.select_for_update().select_related(
+            booking_id = OperatorJobAssignment.objects.values_list('booking_id', flat=True).get(pk=pk)
+            booking = Booking.objects.select_for_update(of=('self',)).select_related('equipment', 'equipment__owner', 'farmer').get(pk=booking_id)
+            assignment = OperatorJobAssignment.objects.select_for_update(of=('self',)).select_related(
                 'booking', 'booking__equipment', 'booking__equipment__owner', 'booking__farmer', 'operator', 'operator__user'
-            ).get(pk=pk)
+            ).get(pk=pk, booking_id=booking_id)
             if request.user.role != 'Admin' and assignment.operator.user_id != request.user.id:
                 return Response({"error": "Unauthorized to update this assignment."}, status=status.HTTP_403_FORBIDDEN)
-            booking = Booking.objects.select_for_update().select_related('equipment', 'equipment__owner', 'farmer').get(pk=assignment.booking_id)
             current_status = assignment.status
             allowed_next = VALID_TRANSITIONS.get(current_status, [])
             if target_status not in allowed_next:
                 return Response({
                     "error": f"Invalid transition from '{current_status}' to '{target_status}'. Allowed: {allowed_next}"
                 }, status=status.HTTP_400_BAD_REQUEST)
+            if booking.status in TERMINAL_BOOKING_STATUSES:
+                return Response({"error": f"Booking is {booking.status}; this assignment requires reconciliation and cannot advance."}, status=status.HTTP_409_CONFLICT)
             if assignment.expires_at and assignment.expires_at <= timezone.now() and current_status == 'REQUESTED':
                 return Response({"error": "This operator offer has expired."}, status=status.HTTP_410_GONE)
 
@@ -731,7 +745,6 @@ def update_job_status_transition_view(request, pk):
                 assignment.current_operator_lng = longitude
                 assignment.operator.current_latitude = latitude
                 assignment.operator.current_longitude = longitude
-                assignment.operator.save(update_fields=['current_latitude', 'current_longitude', 'updated_at'])
             if 'estimated_arrival_minutes' in request.data:
                 try:
                     eta_minutes = int(request.data['estimated_arrival_minutes'])
@@ -742,6 +755,8 @@ def update_job_status_transition_view(request, pk):
                 assignment.estimated_arrival_minutes = eta_minutes
                 assignment.eta_timestamp = now + timezone.timedelta(minutes=eta_minutes)
 
+            if 'latitude' in request.data:
+                assignment.operator.save(update_fields=['current_latitude', 'current_longitude', 'updated_at'])
             assignment.status = target_status
             assignment.status_notes = note
             # Recalculate when the target changes from pickup to farm; never carry
@@ -824,12 +839,17 @@ def update_operator_location_view(request, pk):
     """
     user = request.user
     try:
-        assignment = OperatorJobAssignment.objects.select_for_update().select_related('operator').get(pk=pk)
-    except OperatorJobAssignment.DoesNotExist:
+        booking_id = OperatorJobAssignment.objects.values_list('booking_id', flat=True).get(pk=pk)
+        booking = Booking.objects.select_for_update().get(pk=booking_id)
+        assignment = OperatorJobAssignment.objects.select_for_update(of=('self',)).select_related('operator').get(pk=pk, booking_id=booking_id)
+    except (OperatorJobAssignment.DoesNotExist, Booking.DoesNotExist):
         return Response({"error": "Job assignment not found."}, status=status.HTTP_404_NOT_FOUND)
 
     if assignment.operator.user != user and user.role != 'Admin':
         return Response({"error": "Unauthorized location update."}, status=status.HTTP_403_FORBIDDEN)
+
+    if booking.status in TERMINAL_BOOKING_STATUSES:
+        return Response({"error": "Booking is terminal; this assignment requires reconciliation."}, status=status.HTTP_409_CONFLICT)
 
     # Active states for tracking
     active_tracking_states = [
@@ -921,6 +941,9 @@ def get_job_tracking_data_view(request, pk):
 
     if not (is_operator or is_farmer or is_owner or is_admin):
         return Response({"error": "Unauthorized access to job tracking data."}, status=status.HTTP_403_FORBIDDEN)
+
+    if assignment.booking.status in TERMINAL_BOOKING_STATUSES and assignment.status in OP_ACTIVE_ASSIGNMENT_STATES:
+        return Response({"error": "Booking is terminal; this assignment requires reconciliation."}, status=status.HTTP_409_CONFLICT)
 
     # Do not expose the Operator's live position/contact or farm route before they accept.
     if assignment.status not in {

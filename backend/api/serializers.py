@@ -215,6 +215,8 @@ class OperatorJobAssignmentSerializer(serializers.ModelSerializer):
     
     # Nested booking and equipment info
     booking_id = serializers.IntegerField(source='booking.id', read_only=True)
+    booking_status = serializers.CharField(source='booking.status', read_only=True)
+    needs_reconciliation = serializers.SerializerMethodField()
     farmer_name = serializers.CharField(source='booking.farmer.username', read_only=True)
     farmer_phone = serializers.SerializerMethodField()
     owner_name = serializers.CharField(source='booking.equipment.owner.username', read_only=True)
@@ -230,6 +232,10 @@ class OperatorJobAssignmentSerializer(serializers.ModelSerializer):
         'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED',
         'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS', 'COMPLETED',
     }
+
+    def get_needs_reconciliation(self, obj):
+        from .workflow_service import ACTIVE_ASSIGNMENT_STATUSES, TERMINAL_BOOKING_STATUSES
+        return obj.booking.status in TERMINAL_BOOKING_STATUSES and obj.status in ACTIVE_ASSIGNMENT_STATUSES
 
     def _request_user_is_participant(self, obj):
         request = self.context.get('request')
@@ -273,7 +279,7 @@ class OperatorJobAssignmentSerializer(serializers.ModelSerializer):
     class Meta:
         model = OperatorJobAssignment
         fields = (
-            'id', 'booking', 'booking_id', 'operator', 'operator_name', 'operator_username',
+            'id', 'booking', 'booking_id', 'booking_status', 'needs_reconciliation', 'operator', 'operator_name', 'operator_username',
             'operator_phone', 'operator_rating', 'status', 'compensation_amount',
             'pickup_latitude', 'pickup_longitude', 'pickup_address',
             'destination_latitude', 'destination_longitude', 'destination_address',

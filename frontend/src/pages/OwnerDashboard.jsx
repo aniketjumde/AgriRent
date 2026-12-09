@@ -738,15 +738,15 @@ export default function OwnerDashboard() {
                         ✓ Operator Assigned
                       </span>
                     )}
-                    {b.status === 'Approved' && (
+                    {!b.requires_operator && ['Approved', 'In Transit', 'Arrived'].includes(b.status) && (
                       <button
-                        onClick={() => handleBookingStatus(b.id, 'In Progress')}
+                        onClick={() => handleBookingStatus(b.id, b.status === 'Approved' ? 'In Transit' : b.status === 'In Transit' ? 'Arrived' : 'In Progress')}
                         className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-750 text-white rounded-lg text-xs font-bold transition-all shadow-sm"
                       >
-                        Start Rental
+                        {b.status === 'Approved' ? 'Mark In Transit' : b.status === 'In Transit' ? 'Mark Arrived' : 'Start Rental'}
                       </button>
                     )}
-                    {b.status === 'In Progress' && (
+                    {!b.requires_operator && b.status === 'In Progress' && (
                       <button
                         onClick={() => handleBookingStatus(b.id, 'Completed')}
                         className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-all shadow-sm"

@@ -6,6 +6,7 @@ from .models import Booking, Notification, OperatorJobAssignment, PaymentTransac
 
 
 ACTIVE_BOOKING_STATUSES = ('Pending', 'Approved', 'Awaiting Dispatch', 'In Transit', 'Arrived', 'In Progress')
+TERMINAL_BOOKING_STATUSES = ('Completed', 'Closed', 'Cancelled', 'Rejected')
 ACTIVE_ASSIGNMENT_STATUSES = (
     'REQUESTED', 'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP',
     'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS',
@@ -57,7 +58,7 @@ def _actor_is_operator(booking, actor_user):
 def _release_operator_availability(profile):
     # is_available is the operator's preference; schedule conflicts are checked
     # against dated active assignments so non-overlapping work remains eligible.
-    if profile.job_assignments.filter(status__in=ACTIVE_ASSIGNMENT_STATUSES).exists():
+    if profile.job_assignments.filter(status__in=ACTIVE_ASSIGNMENT_STATUSES).exclude(booking__status__in=TERMINAL_BOOKING_STATUSES).exists():
         profile.current_work_status = 'On Job'
     else:
         profile.current_work_status = 'Available' if profile.is_online and profile.is_available else 'Offline'
@@ -93,7 +94,7 @@ def transition_booking_status(booking, new_status, actor_user, reason=''):
         raise BookingTransitionError('Field status is required.')
 
     with transaction.atomic():
-        locked = Booking.objects.select_for_update().select_related(
+        locked = Booking.objects.select_for_update(of=('self',)).select_related(
             'equipment', 'equipment__owner', 'farmer', 'operator_assigned', 'selected_operator_profile'
         ).get(pk=booking.pk)
         owner = locked.equipment.owner_id == actor_user.id
@@ -101,6 +102,8 @@ def transition_booking_status(booking, new_status, actor_user, reason=''):
         operator = _actor_is_operator(locked, actor_user)
         admin = actor_user.role == 'Admin'
 
+        if new_status in {'In Progress', 'Completed', 'Closed'} and _has_active_assignment(locked):
+            raise BookingTransitionError('Active operator assignments must progress through the operator workflow before this booking transition.')
         if new_status in {'Approved', 'Rejected'} and not (owner or admin):
             raise PermissionDenied('Only the equipment owner or Admin can approve/reject bookings.')
         if new_status == 'Cancelled':
@@ -119,7 +122,7 @@ def transition_booking_status(booking, new_status, actor_user, reason=''):
             if locked.requires_operator:
                 if not (operator or admin):
                     raise PermissionDenied('Only the assigned Operator can start an operator-required service.')
-                if not locked.operator_assignments.filter(status='IN_PROGRESS').exists() and not admin:
+                if not locked.operator_assignments.filter(status='IN_PROGRESS').exists():
                     raise BookingTransitionError('The operator assignment must be at IN_PROGRESS before service starts.')
             elif not (owner or farmer or admin):
                 raise PermissionDenied('Only the booking Farmer, equipment Owner, or Admin can start service.')
@@ -129,7 +132,7 @@ def transition_booking_status(booking, new_status, actor_user, reason=''):
             if locked.requires_operator:
                 if not (operator or admin):
                     raise PermissionDenied('Only the assigned Operator can complete an operator-required service.')
-                if not locked.operator_assignments.filter(status='COMPLETED').exists() and not admin:
+                if not locked.operator_assignments.filter(status='COMPLETED').exists():
                     raise BookingTransitionError('The operator assignment must be COMPLETED before the booking can complete.')
             elif not (owner or farmer or admin):
                 raise PermissionDenied('Only the booking Farmer, equipment Owner, or Admin can complete service.')
@@ -187,7 +190,7 @@ def transition_booking_status(booking, new_status, actor_user, reason=''):
 
 def sync_booking_status_from_assignment(assignment, target_status, actor_user):
     """Map an operator job milestone into its single canonical Booking lifecycle."""
-    booking = Booking.objects.select_for_update().select_related('equipment', 'equipment__owner', 'farmer').get(
+    booking = Booking.objects.select_for_update(of=('self',)).select_related('equipment', 'equipment__owner', 'farmer').get(
         pk=assignment.booking_id
     )
     status_map = {
@@ -201,6 +204,8 @@ def sync_booking_status_from_assignment(assignment, target_status, actor_user):
         'COMPLETED': 'Completed',
         'CANCELLED': 'Cancelled',
     }
+    if booking.status in TERMINAL_BOOKING_STATUSES:
+        raise BookingTransitionError(f'Booking is {booking.status}; operator milestones cannot advance a terminal booking. Reconciliation may be required.')
     next_status = status_map.get(target_status)
     if not next_status or next_status == booking.status:
         return booking
