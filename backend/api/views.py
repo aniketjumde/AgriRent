@@ -548,138 +548,47 @@ class BookingListCreateView(APIView):
             bookings = Booking.objects.filter(equipment__owner=request.user)
         elif request.user.role == 'Admin':
             bookings = Booking.objects.all()
-        else: # Farmer
+        elif request.user.role == 'Operator':
+            bookings = Booking.objects.filter(operator_assignments__operator__user=request.user).distinct()
+        elif request.user.role == 'Farmer':
             bookings = Booking.objects.filter(farmer=request.user)
-            
-        serializer = BookingSerializer(bookings, many=True)
+        else:
+            return Response({"error": "Unsupported account role."}, status=status.HTTP_403_FORBIDDEN)
+        serializer = BookingSerializer(bookings.select_related('equipment', 'equipment__owner', 'farmer'), many=True, context={'request': request})
         return Response(serializer.data)
 
     def post(self, request):
-        equipment_id = request.data.get('equipment')
-        start_date_str = request.data.get('start_date')
-        end_date_str = request.data.get('end_date')
-        rental_type = request.data.get('rental_type', 'hourly')
-        duration_val = float(request.data.get('duration', 4.0))
-        acreage = float(request.data.get('acreage', 2.0))
-        farming_operation = request.data.get('farming_operation', 'Land Preparation')
-        delivery_option = request.data.get('delivery_option', 'Pickup')
-        requires_operator = bool(request.data.get('requires_operator', False))
-        insurance_opt_in = bool(request.data.get('insurance_opt_in', False))
-        micro_rental_shared = bool(request.data.get('micro_rental_shared', False))
-        notes = request.data.get('notes', '')
-        farmer_lat = float(request.data.get('farmer_lat', 18.5204))
-        farmer_lng = float(request.data.get('farmer_lng', 73.8567))
-        agreed_price = request.data.get('agreed_price')
-        quote_id = request.data.get('quote_id')
-
+        if request.user.role != 'Farmer':
+            return Response({"error": "Only Farmers can create booking requests."}, status=status.HTTP_403_FORBIDDEN)
+        if not hasattr(request.data, 'get'):
+            return Response({"error": "Booking request body must be a JSON object."}, status=status.HTTP_400_BAD_REQUEST)
+        from .booking_services import BookingWorkflowError, create_booking_from_quote
         try:
-            equipment = Equipment.objects.select_related('owner').get(
-                pk=equipment_id,
-                approval_status='Approved',
-            )
-        except Equipment.DoesNotExist:
-            return Response({"error": "Equipment not found."}, status=status.HTTP_404_NOT_FOUND)
+            booking = create_booking_from_quote(request.user, request.data)
+        except BookingWorkflowError as exc:
+            return Response({"error": str(exc.detail)}, status=exc.status_code)
+        except Exception:
+            return Response({"error": "Booking could not be created. Please retry with a fresh quote."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(BookingSerializer(booking, context={'request': request}).data, status=status.HTTP_201_CREATED)
 
-        if not equipment.is_available:
-            return Response({"error": "Equipment is not available currently."}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Import dynamic pricing engine
-        from .pricing_engine import generate_equipment_quote
+class BookingBatchCreateView(APIView):
+    """Create a group of quote-backed booking reservations atomically."""
+    permission_classes = [permissions.IsAuthenticated]
 
-        # Generate fresh server-side authoritative quote
-        quote = generate_equipment_quote(
-            equipment_id=equipment.id,
-            farmer_lat=farmer_lat,
-            farmer_lng=farmer_lng,
-            start_date_str=start_date_str,
-            end_date_str=end_date_str,
-            rental_type=rental_type,
-            duration=duration_val,
-            acreage=acreage,
-            farming_operation=farming_operation,
-            requires_operator=requires_operator,
-            delivery_option=delivery_option,
-            insurance_opt_in=insurance_opt_in,
-            micro_rental_shared=micro_rental_shared
-        )
-
-        if quote.get('has_conflict'):
-            return Response({
-                "error": "Conflicting equipment reservation detected.",
-                "details": quote.get('conflict_message')
-            }, status=status.HTTP_409_CONFLICT)
-
-        server_total = quote['pricing_breakdown']['estimated_total']
-
-        # If farmer agreed to a previous price, accept if within reasonable boundary (50%) or if quote_id matches
-        if agreed_price is not None and not quote_id:
-            try:
-                agreed_val = float(agreed_price)
-                # Allow minor estimation deltas (base estimate vs dynamic surge/logistics)
-                # Only conflict if difference is massive (>50% variance and over Rs. 500)
-                if abs(server_total - agreed_val) > max(500.0, agreed_val * 0.50):
-                    return Response({
-                        "error": "Pricing quote has updated due to dynamic demand or expiry. Please review updated quote.",
-                        "requires_reconsent": True,
-                        "previous_price": agreed_val,
-                        "updated_price": server_total,
-                        "updated_quote": quote
-                    }, status=status.HTTP_409_CONFLICT)
-            except (ValueError, TypeError):
-                pass
-
-        start_date = datetime.fromisoformat(quote['start_date'])
-        end_date = datetime.fromisoformat(quote['end_date'])
-        total_hours = max(1.0, (end_date - start_date).total_seconds() / 3600.0)
-
-        # Carbon saved: sharing equipment saves approx 8.5 kg of CO2 per hour
-        carbon_saved = total_hours * (12.4 if micro_rental_shared else 8.5)
-        
-        import uuid
-        import hashlib
-        contract_uuid = str(uuid.uuid4())
-        ipfs_hash = "Qm" + hashlib.sha256(contract_uuid.encode()).hexdigest()[:44]
-        contract_hash = "0x" + hashlib.sha256(ipfs_hash.encode()).hexdigest()
-
-        # Detailed breakdown saved into notes
-        pricing_audit_note = (
-            f"[Price Lock] Total: ₹{server_total} | Base: ₹{quote['pricing_breakdown']['raw_base_rental']} "
-            f"| Demand: {quote['pricing_breakdown']['demand_factor']}x ({quote['pricing_breakdown']['demand_level']}) "
-            f"| Season: {quote['pricing_breakdown']['seasonal_factor']}x ({quote['pricing_breakdown']['season_name']}) "
-            f"| Operator: ₹{quote['pricing_breakdown']['operator_charges']} "
-            f"| Transport: ₹{quote['pricing_breakdown']['transport_charges']} "
-            f"| Task: {farming_operation} ({acreage} Acres) "
-            f"| Delivery: {delivery_option} "
-            f"{'| ' + notes if notes else ''}"
-        )
-
-        booking = Booking.objects.create(
-            equipment=equipment,
-            farmer=request.user,
-            start_date=start_date,
-            end_date=end_date,
-            total_cost=server_total,
-            delivery_option=delivery_option,
-            notes=pricing_audit_note,
-            status='Pending',
-            escrow_status='N/A',
-            micro_rental_shared=micro_rental_shared,
-            insurance_opt_in=insurance_opt_in,
-            insurance_claim_status='N/A' if not insurance_opt_in else 'Verified Policy',
-            requires_operator=requires_operator,
-            carbon_saved_kg=round(carbon_saved, 2),
-            blockchain_ipfs_hash=ipfs_hash,
-            blockchain_contract_hash=contract_hash
-        )
-        
-        # Create notification for owner
-        Notification.objects.create(
-            user=equipment.owner,
-            content=f"New booking request #{booking.id} from {request.user.username} for {equipment.title} (₹{server_total})."
-        )
-        
-        serializer = BookingSerializer(booking)
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
+    def post(self, request):
+        if request.user.role != 'Farmer':
+            return Response({"error": "Only Farmers can create booking requests."}, status=status.HTTP_403_FORBIDDEN)
+        if not hasattr(request.data, 'get'):
+            return Response({"error": "Booking batch body must be a JSON object."}, status=status.HTTP_400_BAD_REQUEST)
+        from .booking_services import BookingWorkflowError, create_bookings_from_quotes
+        try:
+            bookings = create_bookings_from_quotes(request.user, request.data.get('items'))
+        except BookingWorkflowError as exc:
+            return Response({"error": str(exc.detail)}, status=exc.status_code)
+        except Exception:
+            return Response({"error": "Booking batch was rolled back. Refresh quotes and retry."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(BookingSerializer(bookings, many=True, context={'request': request}).data, status=status.HTTP_201_CREATED)
 
 
 @api_view(['PATCH'])
@@ -689,36 +598,52 @@ def update_booking_status_view(request, pk):
         booking = Booking.objects.select_related('equipment', 'equipment__owner', 'farmer', 'operator_assigned').get(pk=pk)
     except Booking.DoesNotExist:
         return Response({"error": "Booking not found."}, status=status.HTTP_404_NOT_FOUND)
-
+    if not hasattr(request.data, 'get'):
+        return Response({"error": "Status update body must be a JSON object."}, status=status.HTTP_400_BAD_REQUEST)
     new_status = request.data.get('status')
     reason = request.data.get('reason', '')
-
     from .workflow_service import transition_booking_status
     from rest_framework.exceptions import ValidationError, PermissionDenied
-
     try:
         updated_booking = transition_booking_status(
             booking=booking,
             new_status=new_status,
             actor_user=request.user,
-            reason=reason
+            reason=reason,
         )
+    except ValidationError as exc:
+        detail = exc.detail[0] if isinstance(exc.detail, list) else exc.detail
+        return Response({"error": str(detail)}, status=status.HTTP_400_BAD_REQUEST)
+    except PermissionDenied as exc:
+        return Response({"error": str(exc.detail)}, status=status.HTTP_403_FORBIDDEN)
+    except Booking.DoesNotExist:
+        return Response({"error": "Booking not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        # If approved and operator requested, auto-dispatch to matching operators
-        if new_status == 'Approved' and updated_booking.requires_operator and not updated_booking.operator_assigned:
-            try:
-                from .operator_views import dispatch_booking_to_matching_operators
-                dispatch_booking_to_matching_operators(updated_booking)
-            except Exception as e:
-                print("Operator dispatch error:", e)
+    dispatch_result = None
+    if new_status == 'Approved' and updated_booking.requires_operator and not updated_booking.operator_assigned_id:
+        try:
+            from .operator_views import dispatch_booking_to_matching_operators
+            assignment = dispatch_booking_to_matching_operators(updated_booking)
+            dispatch_result = 'REQUESTED' if assignment else 'NO_ELIGIBLE_OPERATOR'
+        except Exception:
+            dispatch_result = 'DISPATCH_ERROR'
 
-        return Response(BookingSerializer(updated_booking).data, status=status.HTTP_200_OK)
-    except ValidationError as e:
-        return Response({"error": str(e.detail[0] if isinstance(e.detail, list) else e.detail)}, status=status.HTTP_400_BAD_REQUEST)
-    except PermissionDenied as e:
-        return Response({"error": str(e.detail)}, status=status.HTTP_403_FORBIDDEN)
-    except Exception as e:
-        return Response({"error": f"Status update failed: {str(e)}"}, status=status.HTTP_400_BAD_REQUEST)
+    refund_result = None
+    if new_status in {'Cancelled', 'Rejected'} and updated_booking.payment_status == 'Captured':
+        from .payment_views import refund_cancelled_booking
+        refund_response = refund_cancelled_booking(updated_booking.id, request.user, f"Booking {new_status.lower()}: {reason}")
+        refund_result = {
+            'http_status': refund_response.status_code,
+            **(refund_response.data if isinstance(refund_response.data, dict) else {'message': 'Refund request recorded.'}),
+        }
+
+    updated_booking.refresh_from_db()
+    response_data = dict(BookingSerializer(updated_booking, context={'request': request}).data)
+    if dispatch_result:
+        response_data['operator_dispatch_status'] = dispatch_result
+    if refund_result:
+        response_data['refund'] = refund_result
+    return Response(response_data, status=status.HTTP_200_OK)
 
 
 # --- CHAT MESSAGES VIEWS ---
@@ -929,27 +854,27 @@ def ai_assistant_chat_view(request):
 
 # --- DASHBOARD ANALYTICS ---
 
+def _verified_payment_volume(queryset):
+    """Return confirmed capture volume net of provider-confirmed refunds (never booking estimates)."""
+    confirmed = queryset.filter(
+        status__in=['Captured', 'Refund Pending', 'Refunded'],
+        razorpay_payment_id__isnull=False,
+    ).exclude(razorpay_payment_id='').exclude(error_code='DUPLICATE_CAPTURE')
+    gross = confirmed.aggregate(total=Sum('amount'))['total'] or 0
+    refunded = confirmed.filter(status='Refunded').aggregate(total=Sum('refund_amount'))['total'] or 0
+    refund_pending = confirmed.filter(status='Refund Pending').aggregate(total=Sum('refund_amount'))['total'] or 0
+    return max(0.0, float(gross - refunded)), float(refund_pending)
+
+
 @api_view(['GET'])
 @permission_classes([permissions.IsAuthenticated])
 def farmer_dashboard_analytics(request):
+    if request.user.role != 'Farmer':
+        return Response({"error": "Only Farmers can access Farmer dashboard analytics."}, status=status.HTTP_403_FORBIDDEN)
     bookings = Booking.objects.filter(farmer=request.user)
-    
-    # Calculate spending based on actual captured payments or completed bookings
-    captured_payments = PaymentTransaction.objects.filter(
-        farmer=request.user,
-        status='Captured'
-    ).aggregate(Sum('amount'))['amount__sum'] or 0.0
-    
-    completed_cost = bookings.filter(status='Completed').aggregate(Sum('total_cost'))['total_cost__sum'] or 0.0
-    total_spent = float(captured_payments) if captured_payments > 0 else float(completed_cost)
-    
-    # Nearby equipment summary
+    total_spent, refund_pending_amount = _verified_payment_volume(PaymentTransaction.objects.filter(farmer=request.user))
     nearby_total = Equipment.objects.filter(is_available=True, approval_status='Approved').count()
-    
-    # Notifications count
     unread_notifications = Notification.objects.filter(user=request.user, is_read=False).count()
-    
-    # Recent payments
     recent_transactions = PaymentTransaction.objects.filter(farmer=request.user).order_by('-created_at')[:5]
     payment_history_summary = [{
         'id': tx.id,
@@ -960,15 +885,16 @@ def farmer_dashboard_analytics(request):
         'created_at': tx.created_at.isoformat(),
         'receipt_number': tx.receipt_number
     } for tx in recent_transactions]
-    
+
     return Response({
         "total_bookings": bookings.count(),
-        "active_rentals": bookings.filter(status='In Progress').count(),
+        "active_rentals": bookings.filter(status__in=['Awaiting Dispatch', 'In Transit', 'Arrived', 'In Progress']).count(),
         "pending_bookings": bookings.filter(status='Pending').count(),
         "approved_bookings": bookings.filter(status='Approved').count(),
-        "completed_rentals": bookings.filter(status='Completed').count(),
-        "cancelled_bookings": bookings.filter(status='Rejected').count(),
+        "completed_rentals": bookings.filter(status__in=['Completed', 'Closed']).count(),
+        "cancelled_bookings": bookings.filter(status__in=['Rejected', 'Cancelled']).count(),
         "total_spent": round(total_spent, 2),
+        "refund_pending_amount": round(refund_pending_amount, 2),
         "nearby_available_equipment": nearby_total,
         "unread_notifications": unread_notifications,
         "recent_payments": payment_history_summary
@@ -978,17 +904,23 @@ def farmer_dashboard_analytics(request):
 @api_view(['GET'])
 @permission_classes([permissions.IsAuthenticated])
 def owner_dashboard_analytics(request):
-    listings = Equipment.objects.filter(owner=request.user)
-    bookings = Booking.objects.filter(equipment__owner=request.user)
-    
-    total_earnings = bookings.filter(status='Completed').aggregate(Sum('total_cost'))['total_cost__sum'] or 0.0
-    
+    if request.user.role not in {'Owner', 'Admin'}:
+        return Response({"error": "Only Owners or Admins can access Owner dashboard analytics."}, status=status.HTTP_403_FORBIDDEN)
+    listings = Equipment.objects.filter(owner=request.user) if request.user.role == 'Owner' else Equipment.objects.all()
+    bookings = Booking.objects.filter(equipment__owner=request.user) if request.user.role == 'Owner' else Booking.objects.all()
+    payment_queryset = PaymentTransaction.objects.filter(booking__equipment__owner=request.user) if request.user.role == 'Owner' else PaymentTransaction.objects.all()
+    captured_volume, refund_pending_amount = _verified_payment_volume(payment_queryset)
+
     return Response({
         "total_listings": listings.count(),
-        "active_rentals": bookings.filter(status='In Progress').count(),
+        "active_rentals": bookings.filter(status__in=['Awaiting Dispatch', 'In Transit', 'Arrived', 'In Progress']).count(),
         "pending_bookings": bookings.filter(status='Pending').count(),
-        "completed_rentals": bookings.filter(status='Completed').count(),
-        "total_earnings": total_earnings
+        "completed_rentals": bookings.filter(status__in=['Completed', 'Closed']).count(),
+        "total_earnings": 0.0,
+        "settled_earnings": 0.0,
+        "captured_payment_volume": round(captured_volume, 2),
+        "refund_pending_amount": round(refund_pending_amount, 2),
+        "payout_integration_available": False,
     })
 
 
@@ -997,32 +929,29 @@ def owner_dashboard_analytics(request):
 def admin_dashboard_analytics(request):
     if request.user.role != 'Admin':
         return Response({"error": "Unauthorized dashboard access."}, status=status.HTTP_403_FORBIDDEN)
-        
+
     users = User.objects.all()
     equipment = Equipment.objects.all()
     bookings = Booking.objects.all()
     tickets = SupportTicket.objects.all()
-    
-    # Calculate platform GMV and Escrow volume from captured payments or completed bookings
-    captured_payments_sum = PaymentTransaction.objects.filter(status='Captured').aggregate(Sum('amount'))['amount__sum'] or 0.0
-    completed_cost = bookings.filter(status='Completed').aggregate(Sum('total_cost'))['total_cost__sum'] or 0.0
-    total_revenue = max(float(captured_payments_sum), float(completed_cost))
-    escrow_held = float(bookings.filter(escrow_status='Held').aggregate(Sum('total_cost'))['total_cost__sum'] or 0.0)
-    
-    # Calculate utilization rate: (Completed bookings + In Progress) / Total listings (expressed as decimal or percentage)
+    captured_volume, refund_pending_amount = _verified_payment_volume(PaymentTransaction.objects.all())
     total_listings_count = equipment.count()
-    utilized_bookings = bookings.filter(status__in=['In Progress', 'Completed']).values('equipment').distinct().count()
+    utilized_bookings = bookings.filter(status__in=['In Transit', 'Arrived', 'In Progress', 'Completed', 'Closed']).values('equipment').distinct().count()
     utilization_rate = round((utilized_bookings / total_listings_count * 100), 1) if total_listings_count > 0 else 0.0
-    
+
     return Response({
         "total_farmers": users.filter(role='Farmer').count(),
         "total_owners": users.filter(role='Owner').count(),
         "total_operators": users.filter(role='Operator').count(),
         "total_equipment": total_listings_count,
-        "active_rentals": bookings.filter(status='In Progress').count(),
-        "completed_rentals": bookings.filter(status='Completed').count(),
-        "total_revenue": round(total_revenue, 2),
-        "escrow_held": round(escrow_held, 2),
+        "active_rentals": bookings.filter(status__in=['Awaiting Dispatch', 'In Transit', 'Arrived', 'In Progress']).count(),
+        "completed_rentals": bookings.filter(status__in=['Completed', 'Closed']).count(),
+        "total_revenue": 0.0,
+        "platform_revenue_available": False,
+        "captured_payment_volume": round(captured_volume, 2),
+        "refund_pending_amount": round(refund_pending_amount, 2),
+        "escrow_held": 0.0,
+        "payout_integration_available": False,
         "equipment_utilization_rate": utilization_rate,
         "pending_verifications": equipment.filter(approval_status='Pending').count(),
         "open_tickets": tickets.filter(status='Open').count()
@@ -1178,41 +1107,21 @@ def govt_schemes_view(request):
 @api_view(['POST'])
 @permission_classes([permissions.IsAuthenticated])
 def booking_damage_detection_view(request, pk):
+    """Explicitly report that automated damage analysis is not implemented."""
     try:
-        booking = Booking.objects.get(pk=pk)
+        booking = Booking.objects.select_related('equipment', 'equipment__owner', 'farmer').get(pk=pk)
     except Booking.DoesNotExist:
         return Response({"error": "Booking not found."}, status=status.HTTP_404_NOT_FOUND)
-        
-    before_image = request.data.get('before_rental_image')
-    after_image = request.data.get('after_rental_image')
-    
-    if not (before_image and after_image):
-        return Response({"error": "Please provide both before and after images for analysis."}, status=status.HTTP_400_BAD_REQUEST)
-        
-    # Simulate computer vision comparisons
-    severity = "Light" if "scratched" in after_image or "dusty" in after_image else "None"
-    if "damage" in after_image or "broken" in after_image:
-        severity = "Severe"
-    elif "dent" in after_image or "bend" in after_image:
-        severity = "Medium"
-        
-    booking.before_rental_image = before_image
-    booking.after_rental_image = after_image
-    booking.damage_severity = severity
-    
-    dispute_report = ""
-    if severity != "None":
-        dispute_report = f"AgriRent AI CV Audit detected discrepancies in machine frame. Severe structural delta: {severity}. Alternator / guard shield dented. Estimated penalty amount: ₹2500."
-        booking.damage_dispute_report = dispute_report
-    else:
-        booking.damage_dispute_report = "AgriRent AI CV Audit verified: No structural discrepancies detected between before and after rental states."
-        
-    booking.save()
-    
+
+    user = request.user
+    is_participant = (
+        user.role == 'Admin'
+        or (user.role == 'Farmer' and booking.farmer_id == user.id)
+        or (user.role == 'Owner' and booking.equipment.owner_id == user.id)
+    )
+    if not is_participant:
+        return Response({"error": "Only this booking's Farmer, Equipment Owner, or an Admin can access damage evidence."}, status=status.HTTP_403_FORBIDDEN)
+
     return Response({
-        "booking_id": booking.id,
-        "damage_severity": severity,
-        "damage_report": booking.damage_dispute_report,
-        "repair_cost_estimate": 2500.00 if severity != "None" else 0.0,
-        "dispute_status": "Raised" if severity != "None" else "None"
-    })
+        "error": "Automated image-based damage assessment is not implemented. No images were validated, no assessment was saved, and no repair cost or insurance claim was calculated."
+    }, status=status.HTTP_501_NOT_IMPLEMENTED)

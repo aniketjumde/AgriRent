@@ -45,13 +45,14 @@ class OperatorProfile(models.Model):
     supported_machinery = models.JSONField(default=list, blank=True) # ['Tractor', 'Harvester', 'Rotavator']
     service_area = models.CharField(max_length=150, default='Coimbatore & Surrounding Taluks')
     service_radius_km = models.FloatField(default=25.0)
-    current_latitude = models.DecimalField(max_digits=9, decimal_places=6, default=11.0168)
-    current_longitude = models.DecimalField(max_digits=9, decimal_places=6, default=76.9558)
+    # Coordinates are absent until the Operator explicitly reports a browser GPS fix.
+    current_latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True, default=None)
+    current_longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True, default=None)
     working_hours = models.CharField(max_length=100, default='06:00 AM - 08:00 PM')
-    is_available = models.BooleanField(default=True)
-    is_online = models.BooleanField(default=True) # Online / Offline live location broadcasting
+    is_available = models.BooleanField(default=False)
+    is_online = models.BooleanField(default=False)
     last_seen_at = models.DateTimeField(auto_now=True)
-    current_work_status = models.CharField(max_length=50, default='Available') # Available, On Job, Offline
+    current_work_status = models.CharField(max_length=50, default='Offline') # Available, On Job, Offline
     verification_status = models.CharField(max_length=20, choices=VERIFICATION_CHOICES, default='Pending')
     verification_notes = models.TextField(blank=True, default='')
     license_number = models.CharField(max_length=50, blank=True, default='DL-TN-37-20210048')
@@ -131,6 +132,11 @@ class Booking(models.Model):
     farmer = models.ForeignKey(User, on_delete=models.CASCADE, related_name='bookings_made')
     start_date = models.DateTimeField()
     end_date = models.DateTimeField()
+    # Farmer's requested destination is persisted so pricing, matching and GPS all use
+    # the same real location (rather than a synthesized point near the equipment).
+    farm_latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    farm_longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    farm_address = models.CharField(max_length=255, blank=True, default='')
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='Pending')
     total_cost = models.DecimalField(max_digits=10, decimal_places=2)
     delivery_option = models.CharField(max_length=50, default='Pickup') # Pickup or Delivery
@@ -138,7 +144,8 @@ class Booking(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     
     # Advanced features fields
-    escrow_status = models.CharField(max_length=30, default='N/A') # N/A, Held, Released, Refunded
+    # Legacy compatibility field; this application has no escrow/payout integration.
+    escrow_status = models.CharField(max_length=30, default='N/A')
     payment_status = models.CharField(max_length=20, default='Pending') # Pending, Authorized, Captured, Failed, Refund Pending, Refunded
     razorpay_order_id = models.CharField(max_length=100, blank=True, null=True)
     razorpay_payment_id = models.CharField(max_length=100, blank=True, null=True)
@@ -151,6 +158,12 @@ class Booking(models.Model):
     requires_operator = models.BooleanField(default=False)
     operator_assigned = models.ForeignKey(
         User, on_delete=models.SET_NULL, null=True, blank=True, related_name='assigned_bookings'
+    )
+    # A Farmer's explicit AI-match selection is a preference persisted through owner
+    # approval. It is distinct from the operator who has actually accepted the job.
+    selected_operator_profile = models.ForeignKey(
+        'OperatorProfile', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='selected_for_bookings'
     )
     
     # Damage Detection
@@ -168,6 +181,33 @@ class Booking(models.Model):
 
     def __str__(self):
         return f"Booking #{self.id}: {self.farmer.username} -> {self.equipment.title} ({self.status})"
+
+
+class BookingQuote(models.Model):
+    """Short-lived, server-authored quote snapshot accepted by one Farmer booking."""
+    quote_id = models.CharField(max_length=64, unique=True, db_index=True)
+    farmer = models.ForeignKey(User, on_delete=models.CASCADE, related_name='booking_quotes')
+    equipment = models.ForeignKey(Equipment, on_delete=models.CASCADE, related_name='booking_quotes')
+    start_date = models.DateTimeField()
+    end_date = models.DateTimeField()
+    payload = models.JSONField(default=dict)
+    pricing_breakdown = models.JSONField(default=dict)
+    total_amount = models.DecimalField(max_digits=10, decimal_places=2)
+    expires_at = models.DateTimeField(db_index=True)
+    consumed_at = models.DateTimeField(null=True, blank=True)
+    booking = models.OneToOneField(
+        Booking, on_delete=models.SET_NULL, null=True, blank=True, related_name='quote_snapshot'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['farmer', 'equipment', 'expires_at']),
+        ]
+
+    def __str__(self):
+        return f"Quote {self.quote_id} for Booking #{self.booking_id or 'unbooked'}"
 
 
 class OperatorJobAssignment(models.Model):
@@ -193,19 +233,20 @@ class OperatorJobAssignment(models.Model):
     compensation_amount = models.DecimalField(max_digits=10, decimal_places=2, default=500.00)
     
     # Routing / GPS tracking data
-    pickup_latitude = models.DecimalField(max_digits=9, decimal_places=6, default=11.0168)
-    pickup_longitude = models.DecimalField(max_digits=9, decimal_places=6, default=76.9558)
-    pickup_address = models.CharField(max_length=255, default='Coimbatore, Tamil Nadu')
+    pickup_latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True, default=None)
+    pickup_longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True, default=None)
+    pickup_address = models.CharField(max_length=255, blank=True, default='')
+
+    destination_latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True, default=None)
+    destination_longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True, default=None)
+    destination_address = models.CharField(max_length=255, blank=True, default='')
+
+    # Last operator-reported position; absent until a location report is received.
+    current_operator_lat = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True, default=None)
+    current_operator_lng = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True, default=None)
     
-    destination_latitude = models.DecimalField(max_digits=9, decimal_places=6, default=11.0000)
-    destination_longitude = models.DecimalField(max_digits=9, decimal_places=6, default=76.9000)
-    destination_address = models.CharField(max_length=255, default='Coimbatore Rural Farm Area')
-    
-    current_operator_lat = models.DecimalField(max_digits=9, decimal_places=6, default=11.0168)
-    current_operator_lng = models.DecimalField(max_digits=9, decimal_places=6, default=76.9558)
-    
-    estimated_travel_distance_km = models.FloatField(default=12.5)
-    estimated_arrival_minutes = models.IntegerField(default=25)
+    estimated_travel_distance_km = models.FloatField(null=True, blank=True, default=None)
+    estimated_arrival_minutes = models.IntegerField(null=True, blank=True, default=None)
     eta_timestamp = models.DateTimeField(null=True, blank=True)
     
     # Lifecycle Timestamps
@@ -225,6 +266,16 @@ class OperatorJobAssignment(models.Model):
 
     class Meta:
         ordering = ['-requested_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['booking'],
+                condition=models.Q(status__in=[
+                    'REQUESTED', 'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP',
+                    'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS'
+                ]),
+                name='uniq_active_operator_assignment_booking',
+            ),
+        ]
 
     def __str__(self):
         return f"JobAssignment #{self.id} for Booking #{self.booking_id} -> Op:{self.operator.user.username} ({self.status})"

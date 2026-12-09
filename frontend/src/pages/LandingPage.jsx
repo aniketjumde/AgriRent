@@ -718,7 +718,7 @@ export default function LandingPage({ onNavigate }) {
               <Compass className="w-5 h-5 text-emerald-600" />
               Nearby Equipment Map
             </h3>
-            <p className="text-xs text-slate-400">View real-time coordinates in Coimbatore. Filters apply dynamically below.</p>
+            <p className="text-xs text-slate-400">Browse example equipment locations. Filters apply dynamically below.</p>
           </div>
           <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold bg-emerald-50 dark:bg-emerald-950/20 px-3 py-1 rounded-lg border border-emerald-100 dark:border-slate-800/80">
             Interactive Guest Preview (5 Listings Seeded)

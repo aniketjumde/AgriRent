@@ -24,6 +24,9 @@ export default function EquipmentDetailDrawer({
   const [requiresOperator, setRequiresOperator] = useState(false);
   const [deliveryOption, setDeliveryOption] = useState('Pickup'); // 'Pickup' or 'Delivery'
   const [insuranceOptIn, setInsuranceOptIn] = useState(true);
+  const [selectedOperatorId, setSelectedOperatorId] = useState(null);
+  const [operatorMatch, setOperatorMatch] = useState(null);
+  const [operatorMatchLoading, setOperatorMatchLoading] = useState(false);
 
   // Dynamic Quote State from Backend Engine
   const [quoteData, setQuoteData] = useState(null);
@@ -38,9 +41,28 @@ export default function EquipmentDetailDrawer({
     let isMounted = true;
     const fetchQuote = async () => {
       if (!apiFetch || !equipment?.id) return;
+      const farmerLat = Number(userLocation?.latitude);
+      const farmerLng = Number(userLocation?.longitude);
+      const farmAddress = String(userLocation?.address || '').trim();
+      const hasFarmCoordinates = userLocation?.latitude !== null && userLocation?.latitude !== undefined && String(userLocation.latitude).trim() !== '' &&
+        userLocation?.longitude !== null && userLocation?.longitude !== undefined && String(userLocation.longitude).trim() !== '';
+      if (!hasFarmCoordinates || !Number.isFinite(farmerLat) || farmerLat < -90 || farmerLat > 90 ||
+          !Number.isFinite(farmerLng) || farmerLng < -180 || farmerLng > 180) {
+        setQuoteData(null);
+        setQuoteLoading(false);
+        setQuoteError('Set a valid farm location before requesting a booking quote.');
+        return;
+      }
+      if ((deliveryOption === 'Delivery' || requiresOperator) && !farmAddress) {
+        setQuoteData(null);
+        setQuoteLoading(false);
+        setQuoteError('Add your farm address before requesting delivery or an operator.');
+        return;
+      }
+
       setQuoteLoading(true);
       setQuoteError(null);
-
+      setQuoteData(null);
       const sDate = new Date(startDate);
       const eDate = new Date(sDate.getTime() + (rentalType === 'daily' ? duration * 24 * 3600000 : duration * 3600000));
 
@@ -49,8 +71,9 @@ export default function EquipmentDetailDrawer({
           method: 'POST',
           body: JSON.stringify({
             equipment_id: equipment.id,
-            farmer_lat: userLocation?.latitude || 18.5204,
-            farmer_lng: userLocation?.longitude || 73.8567,
+            farmer_lat: farmerLat,
+            farmer_lng: farmerLng,
+            farm_address: farmAddress,
             start_date: sDate.toISOString(),
             end_date: eDate.toISOString(),
             rental_type: rentalType,
@@ -59,7 +82,8 @@ export default function EquipmentDetailDrawer({
             farming_operation: farmingOperation,
             requires_operator: requiresOperator,
             delivery_option: deliveryOption,
-            insurance_opt_in: insuranceOptIn
+            insurance_opt_in: insuranceOptIn,
+            micro_rental_shared: false
           })
         });
         if (isMounted) {
@@ -81,6 +105,7 @@ export default function EquipmentDetailDrawer({
     equipment?.id,
     userLocation?.latitude,
     userLocation?.longitude,
+    userLocation?.address,
     startDate,
     rentalType,
     duration,
@@ -90,6 +115,51 @@ export default function EquipmentDetailDrawer({
     deliveryOption,
     insuranceOptIn
   ]);
+
+  useEffect(() => {
+    setSelectedOperatorId(null);
+    setOperatorMatch(null);
+  }, [equipment?.id, startDate, rentalType, duration, farmingOperation, requiresOperator, userLocation?.latitude, userLocation?.longitude]);
+
+  const findMatchingOperator = async () => {
+    if (!apiFetch || !requiresOperator) return;
+    setOperatorMatchLoading(true);
+    setOperatorMatch(null);
+    setSelectedOperatorId(null);
+    const sDate = new Date(startDate);
+    const eDate = new Date(sDate.getTime() + (rentalType === 'daily' ? duration * 24 * 3600000 : duration * 3600000));
+    const operation = /harvest|thresh/i.test(farmingOperation) ? 'Harvesting'
+      : /sow|seed/i.test(farmingOperation) ? 'Sowing'
+      : /spray|protection/i.test(farmingOperation) ? 'Spraying'
+      : /rotavat|till/i.test(farmingOperation) ? 'Tilling' : 'Land Preparation';
+    try {
+      const result = await apiFetch('/api/ai/match/', {
+        method: 'POST',
+        body: JSON.stringify({
+          farming_operation: operation,
+          land_size: acreage,
+          farmer_lat: userLocation?.latitude,
+          farmer_lng: userLocation?.longitude,
+          start_date: sDate.toISOString(),
+          end_date: eDate.toISOString(),
+          duration_hours: rentalType === 'daily' ? duration * 24 : duration,
+          preferred_category: equipment.category,
+          requires_operator: true,
+          max_radius_km: 500
+        })
+      });
+      const recommendation = result.recommendations?.find(item => item.equipment?.id === equipment.id);
+      if (!recommendation?.operator?.operator_id) {
+        throw new Error('No verified operator matches this machine, farm route, and schedule.');
+      }
+      setSelectedOperatorId(recommendation.operator.operator_id);
+      setOperatorMatch(recommendation.operator);
+    } catch (error) {
+      setQuoteError(error.message || 'Operator matching failed.');
+    } finally {
+      setOperatorMatchLoading(false);
+    }
+  };
 
   // Fallback calculations if backend quote is loading
   const rentalBase = quoteData?.pricing_breakdown?.raw_base_rental ?? (rentalType === 'daily' ? dailyRate * duration : hourlyRate * duration);
@@ -102,6 +172,10 @@ export default function EquipmentDetailDrawer({
   const totalEstimate = quoteData?.pricing_breakdown?.estimated_total ?? (adjustedRental + operatorCost + deliveryCost + insuranceCost + taxGst - discounts);
 
   const handleAddCart = () => {
+    if (!quoteData?.quote_id || !quoteData?.is_available) {
+      setQuoteError(quoteData?.conflict_message || 'Request an available server quote before adding this booking.');
+      return;
+    }
     const sDate = new Date(startDate);
     const eDate = new Date(sDate.getTime() + (rentalType === 'daily' ? duration * 24 * 3600000 : duration * 3600000));
 
@@ -125,6 +199,12 @@ export default function EquipmentDetailDrawer({
       start_date: sDate.toISOString(),
       end_date: eDate.toISOString(),
       requires_operator: requiresOperator,
+      selected_operator_profile: requiresOperator ? selectedOperatorId : null,
+      operator_name: operatorMatch?.full_name || '',
+      farmer_lat: Number(userLocation?.latitude),
+      farmer_lng: Number(userLocation?.longitude),
+      farm_address: userLocation?.address || '',
+      micro_rental_shared: false,
       operator_charge: operatorCost,
       delivery_option: deliveryOption,
       delivery_charge: deliveryCost,
@@ -334,6 +414,12 @@ export default function EquipmentDetailDrawer({
               />
             </div>
 
+            <div className="p-3 rounded-xl border border-blue-200 dark:border-blue-900/50 bg-blue-50/60 dark:bg-blue-950/20 text-xs">
+              <div className="font-bold text-blue-800 dark:text-blue-300 flex items-center gap-1.5"><MapPin className="w-3.5 h-3.5" /> Farm service location</div>
+              <p className="mt-1 text-slate-600 dark:text-slate-400">{userLocation?.address || 'Set your farm address in Location settings before requesting delivery or an operator.'}</p>
+              <p className="mt-1 text-[10px] text-slate-500">{userLocation?.latitude ?? '—'}, {userLocation?.longitude ?? '—'} · The booking uses these coordinates and this address.</p>
+            </div>
+
             {/* Toggles: Operator, Flatbed, Insurance */}
             <div className="space-y-2 pt-1">
               <label className="flex items-center justify-between p-2.5 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 cursor-pointer">
@@ -351,6 +437,27 @@ export default function EquipmentDetailDrawer({
                   className="rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4"
                 />
               </label>
+
+              {requiresOperator && (
+                <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2">
+                  <button
+                    type="button"
+                    onClick={findMatchingOperator}
+                    disabled={operatorMatchLoading || quoteLoading || !quoteData?.is_available}
+                    className="w-full py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold disabled:opacity-50 flex items-center justify-center gap-2"
+                  >
+                    {operatorMatchLoading && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                    {operatorMatch ? 'Refresh matched operator' : 'Find a verified operator for this slot'}
+                  </button>
+                  {operatorMatch ? (
+                    <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                      Selected: <strong>{operatorMatch.full_name}</strong> · {operatorMatch.experience_years} years · {operatorMatch.distance_to_pickup_km} km to pickup. This selection will be saved with the booking; the Operator must still accept.
+                    </p>
+                  ) : (
+                    <p className="text-[10px] text-slate-500">Choose a match now, or leave it blank for automatic dispatch after Owner approval.</p>
+                  )}
+                </div>
+              )}
 
               <label className="flex items-center justify-between p-2.5 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 cursor-pointer">
                 <div className="flex items-center gap-2">
@@ -372,8 +479,8 @@ export default function EquipmentDetailDrawer({
                 <div className="flex items-center gap-2">
                   <Shield className="w-4 h-4 text-purple-600" />
                   <div>
-                    <span className="font-bold text-xs text-slate-800 dark:text-slate-200 block">Kisan Shield Equipment Insurance</span>
-                    <span className="text-[10px] text-slate-400">Zero-liability damage coverage (+₹150/day)</span>
+                    <span className="font-bold text-xs text-slate-800 dark:text-slate-200 block">Optional Equipment Insurance</span>
+                    <span className="text-[10px] text-slate-400">Insurance fee; coverage is subject to a separate policy confirmation.</span>
                   </div>
                 </div>
                 <input
@@ -384,6 +491,17 @@ export default function EquipmentDetailDrawer({
                 />
               </label>
             </div>
+
+            {quoteError && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300">
+                {quoteError}
+              </div>
+            )}
+            {quoteData && quoteData.is_available === false && (
+              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-300">
+                {quoteData.conflict_message || 'The selected equipment or time slot is unavailable.'}
+              </div>
+            )}
 
             {/* Estimated Total Itemized Breakdown Card */}
             <div className="p-3.5 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5 text-xs">
@@ -447,7 +565,7 @@ export default function EquipmentDetailDrawer({
         <div className="p-4 sm:p-5 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center gap-3">
           <button
             onClick={handleAddCart}
-            disabled={quoteLoading}
+            disabled={quoteLoading || !quoteData?.quote_id || !quoteData?.is_available}
             className="flex-1 py-3 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md transition-all disabled:opacity-50"
           >
             <ShoppingBag className="w-4 h-4" />

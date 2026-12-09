@@ -1,15 +1,19 @@
 import math
-from datetime import datetime
+from datetime import timedelta
+
+from django.utils import timezone
 from rest_framework import status, permissions
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
-from django.db.models import Avg, Q
+from django.db.models import Q
 
 from .models import Equipment, Booking, OperatorProfile
+from .booking_services import (
+    ACTIVE_BOOKING_STATUSES, BookingWorkflowError, quote_snapshot_for_request,
+)
 from .serializers import EquipmentSerializer
 from .pricing_engine import (
     haversine_distance,
-    generate_equipment_quote,
     get_farming_season,
     calculate_seasonal_factor,
     calculate_local_demand_factor
@@ -32,10 +36,15 @@ def nearby_equipment_view(request):
     try:
         farmer_lat = float(request.query_params.get('lat', 18.5204))
         farmer_lng = float(request.query_params.get('lng', 73.8567))
+        radius_km = float(request.query_params.get('radius', 50))
     except (ValueError, TypeError):
-        farmer_lat, farmer_lng = 18.5204, 73.8567
-
-    radius_km = float(request.query_params.get('radius', 50))
+        return Response({"error": "lat, lng and radius must be valid numbers."}, status=status.HTTP_400_BAD_REQUEST)
+    if (
+        not math.isfinite(farmer_lat) or not math.isfinite(farmer_lng) or not math.isfinite(radius_km)
+        or not (-90 <= farmer_lat <= 90 and -180 <= farmer_lng <= 180)
+        or radius_km < 0 or radius_km > 500
+    ):
+        return Response({"error": "Coordinates or search radius are out of range."}, status=status.HTTP_400_BAD_REQUEST)
     category = request.query_params.get('category', '').strip()
     max_price = request.query_params.get('max_price')
     availability = request.query_params.get('availability', 'all')  # all, available, busy
@@ -44,15 +53,18 @@ def nearby_equipment_view(request):
     start_date_str = request.query_params.get('start_date')
     end_date_str = request.query_params.get('end_date')
 
-    # Date range parsing for conflict checks
+    # Date range parsing for conflict checks; malformed partial ranges must not
+    # silently turn an availability search into an unfiltered search.
     start_date = None
     end_date = None
-    if start_date_str and end_date_str:
+    if start_date_str or end_date_str:
+        if not start_date_str or not end_date_str:
+            return Response({"error": "Both start_date and end_date are required together."}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            start_date = datetime.fromisoformat(start_date_str.replace('Z', '+00:00'))
-            end_date = datetime.fromisoformat(end_date_str.replace('Z', '+00:00'))
-        except (ValueError, TypeError):
-            pass
+            from .booking_services import parse_booking_window
+            start_date, end_date, _duration = parse_booking_window(start_date_str, end_date_str)
+        except BookingWorkflowError as exc:
+            return Response({"error": str(exc.detail)}, status=exc.status_code)
 
     queryset = Equipment.objects.filter(approval_status='Approved').select_related('owner')
 
@@ -72,19 +84,35 @@ def nearby_equipment_view(request):
     # Max price filter
     if max_price:
         try:
-            queryset = queryset.filter(rental_price_per_hour__lte=float(max_price))
-        except ValueError:
-            pass
+            max_price_value = float(max_price)
+        except (ValueError, TypeError):
+            return Response({"error": "max_price must be a valid number."}, status=status.HTTP_400_BAD_REQUEST)
+        if not math.isfinite(max_price_value) or max_price_value <= 0:
+            return Response({"error": "max_price must be greater than zero and finite."}, status=status.HTTP_400_BAD_REQUEST)
+        queryset = queryset.filter(rental_price_per_hour__lte=max_price_value)
+    if availability not in {'all', 'available', 'busy'}:
+        return Response({"error": "availability must be all, available, or busy."}, status=status.HTTP_400_BAD_REQUEST)
+    if sort_by not in {'distance', 'price_low', 'price_high', 'rating'}:
+        return Response({"error": "sort_by must be distance, price_low, price_high, or rating."}, status=status.HTTP_400_BAD_REQUEST)
 
     results = []
 
-    # Check for available operators in the area
-    online_operators_count = OperatorProfile.objects.filter(
-        is_online=True,
-        verification_status='Verified'
-    ).count()
+    # Operator availability is a real, local signal, not a global count of merely
+    # online profiles. Matching below uses stricter schedule/category eligibility.
+    online_operators_count = sum(
+        1 for operator in OperatorProfile.objects.filter(
+            is_online=True, is_available=True,
+            current_latitude__isnull=False, current_longitude__isnull=False,
+            verification_status='Verified', user__is_active=True, user__role='Operator'
+        )
+        if (not radius_km or haversine_distance(
+            farmer_lat, farmer_lng, operator.current_latitude, operator.current_longitude
+        ) <= radius_km)
+    )
 
     season_name = get_farming_season(start_date)
+    preview_start = start_date or timezone.now()
+    preview_end = end_date or (preview_start + timedelta(hours=4))
 
     for eq in queryset:
         dist = haversine_distance(farmer_lat, farmer_lng, eq.location_latitude, eq.location_longitude)
@@ -96,7 +124,7 @@ def nearby_equipment_view(request):
         if start_date and end_date:
             conflicts = Booking.objects.filter(
                 equipment=eq,
-                status__in=['Pending', 'Approved', 'In Progress'],
+                status__in=ACTIVE_BOOKING_STATUSES,
                 start_date__lt=end_date,
                 end_date__gt=start_date
             ).exists()
@@ -113,7 +141,7 @@ def nearby_equipment_view(request):
         # Dynamic pricing preview parameters
         seasonal_factor, seasonal_reason = calculate_seasonal_factor(season_name, eq.category)
         demand_factor, demand_level, demand_reason = calculate_local_demand_factor(
-            eq, start_date or datetime.now(), end_date or datetime.now()
+            eq, preview_start, preview_end
         )
 
         hourly_rate = float(eq.rental_price_per_hour)
@@ -164,218 +192,150 @@ def nearby_equipment_view(request):
 @api_view(['POST'])
 @permission_classes([permissions.IsAuthenticated])
 def calculate_price_quote_view(request):
-    """
-    Computes an itemized authoritative pricing quote for an equipment rental request:
-    - Base rate * duration
-    - Demand factor & seasonal factor with explanations
-    - Operator charges
-    - Distance-based transport charges
-    - Multi-day / volume discounts
-    - Applicable taxes (5% GST)
-    - Returns quote_id and quote_expires_at (15-min lock)
-    """
-    equipment_id = request.data.get('equipment_id') or request.data.get('equipment')
-    if not equipment_id:
-        return Response({"error": "equipment_id is required."}, status=status.HTTP_400_BAD_REQUEST)
-
-    farmer_lat = float(request.data.get('farmer_lat', 18.5204))
-    farmer_lng = float(request.data.get('farmer_lng', 73.8567))
-    start_date_str = request.data.get('start_date')
-    end_date_str = request.data.get('end_date')
-    rental_type = request.data.get('rental_type', 'hourly')
-    duration = float(request.data.get('duration', 4.0))
-    acreage = float(request.data.get('acreage', 2.0))
-    farming_operation = request.data.get('farming_operation', 'Land Preparation')
-    requires_operator = bool(request.data.get('requires_operator', False))
-    delivery_option = request.data.get('delivery_option', 'Pickup')
-    insurance_opt_in = bool(request.data.get('insurance_opt_in', False))
-    micro_rental_shared = bool(request.data.get('micro_rental_shared', False))
-
+    """Create a persisted, Farmer-owned 15-minute quote snapshot."""
+    if request.user.role not in {'Farmer', 'Admin'}:
+        return Response({"error": "Only Farmers can request booking quotes."}, status=status.HTTP_403_FORBIDDEN)
+    if not hasattr(request.data, 'get'):
+        return Response({"error": "Quote request body must be a JSON object."}, status=status.HTTP_400_BAD_REQUEST)
     try:
-        quote = generate_equipment_quote(
-            equipment_id=equipment_id,
-            farmer_lat=farmer_lat,
-            farmer_lng=farmer_lng,
-            start_date_str=start_date_str,
-            end_date_str=end_date_str,
-            rental_type=rental_type,
-            duration=duration,
-            acreage=acreage,
-            farming_operation=farming_operation,
-            requires_operator=requires_operator,
-            delivery_option=delivery_option,
-            insurance_opt_in=insurance_opt_in,
-            micro_rental_shared=micro_rental_shared
-        )
+        quote, _snapshot = quote_snapshot_for_request(request.user, request.data)
         return Response(quote, status=status.HTTP_200_OK)
+    except BookingWorkflowError as exc:
+        return Response({"error": str(exc.detail)}, status=exc.status_code)
     except Equipment.DoesNotExist:
-        return Response({"error": f"Equipment #{equipment_id} not found."}, status=status.HTTP_404_NOT_FOUND)
-    except Exception as e:
-        return Response({"error": f"Failed to compute price quote: {str(e)}"}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"error": "Approved equipment listing not found."}, status=status.HTTP_404_NOT_FOUND)
+    except (TypeError, ValueError) as exc:
+        return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except Exception:
+        return Response({"error": "Failed to compute the booking quote."}, status=status.HTTP_400_BAD_REQUEST)
 
 
 @api_view(['POST'])
 @permission_classes([permissions.IsAuthenticated])
 def validate_cart_booking_view(request):
-    """
-    Validates an agricultural equipment booking item or entire cart using the Dynamic Pricing Engine:
-    - Calculates server-side verified rental cost breakdown per item
-    - Detects time slot conflicts with active bookings
-    - Computes demand factor, seasonal factor, operator wages, transport fees, taxes
-    - Returns comprehensive itemized breakdown and cart total
-    """
+    """Reprice every cart item and issue a new persisted quote for each one."""
+    if request.user.role not in {'Farmer', 'Admin'}:
+        return Response({"error": "Only Farmers can validate booking carts."}, status=status.HTTP_403_FORBIDDEN)
+    if not hasattr(request.data, 'get'):
+        return Response({"error": "Cart validation body must be a JSON object."}, status=status.HTTP_400_BAD_REQUEST)
     items = request.data.get('items', [])
     if not items and request.data.get('equipment_id'):
         items = [request.data]
-
-    if not items:
-        return Response({"error": "No booking items provided to validate."}, status=status.HTTP_400_BAD_REQUEST)
+    if not isinstance(items, list) or not items:
+        return Response({"error": "items must contain at least one booking request."}, status=status.HTTP_400_BAD_REQUEST)
+    if len(items) > 10:
+        return Response({"error": "A booking cart can contain at most 10 items."}, status=status.HTTP_400_BAD_REQUEST)
 
     validated_items = []
     total_cart_amount = 0.0
-    has_conflicts = False
-
-    farmer_lat = float(request.data.get('farmer_lat', 18.5204))
-    farmer_lng = float(request.data.get('farmer_lng', 73.8567))
-
-    for item in items:
-        eq_id = item.get('equipment_id') or item.get('equipment')
-        start_date_str = item.get('start_date')
-        end_date_str = item.get('end_date')
-        acreage = float(item.get('acreage', 2.0))
-        farming_operation = item.get('farming_operation', 'Land Preparation')
-        rental_type = item.get('rental_type', 'hourly')  # 'hourly' or 'daily'
-        duration_val = float(item.get('duration', 4.0))  # hours or days
-        requires_operator = bool(item.get('requires_operator', False))
-        delivery_option = item.get('delivery_option', 'Pickup')  # 'Pickup' or 'Delivery'
-        insurance_opt_in = bool(item.get('insurance_opt_in', False))
-        micro_rental_shared = bool(item.get('micro_rental_shared', False))
-
-        try:
-            quote = generate_equipment_quote(
-                equipment_id=eq_id,
-                farmer_lat=farmer_lat,
-                farmer_lng=farmer_lng,
-                start_date_str=start_date_str,
-                end_date_str=end_date_str,
-                rental_type=rental_type,
-                duration=duration_val,
-                acreage=acreage,
-                farming_operation=farming_operation,
-                requires_operator=requires_operator,
-                delivery_option=delivery_option,
-                insurance_opt_in=insurance_opt_in,
-                micro_rental_shared=micro_rental_shared
-            )
-        except Equipment.DoesNotExist:
-            return Response({"error": f"Equipment #{eq_id} not found."}, status=status.HTTP_404_NOT_FOUND)
-
-        if quote.get('has_conflict'):
-            has_conflicts = True
-
-        bd = quote['pricing_breakdown']
-        total_cart_amount += bd['estimated_total']
-
-        validated_items.append({
-            "quote_id": quote['quote_id'],
-            "quote_expires_at": quote['quote_expires_at'],
-            "equipment_id": quote['equipment_id'],
-            "equipment_title": quote['equipment_title'],
-            "equipment_category": quote['equipment_category'],
-            "equipment_image": quote['equipment_image'],
-            "owner_id": quote['owner_id'],
-            "owner_name": quote['owner_name'],
-            "distance_km": quote['distance_km'],
-            "farming_operation": farming_operation,
-            "acreage": acreage,
-            "start_date": quote['start_date'],
-            "end_date": quote['end_date'],
-            "rental_type": rental_type,
-            "duration": quote['duration'],
-            "hourly_rate": bd['unit_base_rate'] if rental_type == 'hourly' else round(bd['unit_base_rate'] / 8.0, 2),
-            "daily_rate": bd['unit_base_rate'] if rental_type == 'daily' else round(bd['unit_base_rate'] * 8.0, 2),
-            "rental_base_amount": bd['raw_base_rental'],
-            "season_name": bd['season_name'],
-            "seasonal_factor": bd['seasonal_factor'],
-            "seasonal_reason": bd['seasonal_reason'],
-            "demand_level": bd['demand_level'],
-            "demand_factor": bd['demand_factor'],
-            "demand_reason": bd['demand_reason'],
-            "adjusted_rental": bd['adjusted_rental'],
-            "demand_adjustment": bd['demand_adjustment'],
-            "requires_operator": requires_operator,
-            "operator_charges": bd['operator_charges'],
-            "operator_explanation": bd['operator_explanation'],
-            "delivery_option": delivery_option,
-            "transport_charges": bd['transport_charges'],
-            "transport_explanation": bd['transport_explanation'],
-            "insurance_opt_in": insurance_opt_in,
-            "insurance_charges": bd['insurance_charges'],
-            "duration_discount_amount": bd['duration_discount_amount'],
-            "duration_discount_reason": bd['duration_discount_reason'],
-            "micro_rental_shared": micro_rental_shared,
-            "shared_coop_discount": bd['shared_coop_discount'],
-            "total_discounts": bd['total_discounts'],
-            "gst_tax": bd['taxes_amount'],
-            "item_total": bd['estimated_total'],
-            "is_available": quote['is_available'],
-            "has_conflict": quote['has_conflict'],
-            "conflict_warning": quote['conflict_message']
-        })
+    has_unavailable_items = False
+    try:
+        for item in items:
+            if not isinstance(item, dict):
+                raise BookingWorkflowError('Each cart item must be an object.', 400)
+            quote_request = dict(request.data)
+            quote_request.pop('items', None)
+            quote_request.update(item)
+            quote, _snapshot = quote_snapshot_for_request(request.user, quote_request)
+            breakdown = quote['pricing_breakdown']
+            available = bool(quote['is_available'])
+            if not available:
+                has_unavailable_items = True
+            total_cart_amount += float(breakdown['estimated_total'])
+            validated_items.append({
+                **quote['farmer_location'],
+                'farmer_lat': quote['farmer_location']['latitude'],
+                'farmer_lng': quote['farmer_location']['longitude'],
+                'farm_address': quote_request.get('farm_address') or quote_request.get('farmer_address') or '',
+                'quote_id': quote['quote_id'],
+                'quote_expires_at': quote['quote_expires_at'],
+                'equipment_id': quote['equipment_id'],
+                'equipment_title': quote['equipment_title'],
+                'equipment_category': quote['equipment_category'],
+                'equipment_image': quote['equipment_image'],
+                'owner_id': quote['owner_id'],
+                'owner_name': quote['owner_name'],
+                'distance_km': quote['distance_km'],
+                'farming_operation': quote['farming_operation'],
+                'acreage': quote['acreage'],
+                'start_date': quote['start_date'],
+                'end_date': quote['end_date'],
+                'rental_type': quote['rental_type'],
+                'duration': quote['duration'],
+                'hourly_rate': breakdown['unit_base_rate'] if quote['rental_type'] == 'hourly' else round(breakdown['unit_base_rate'] / 8.0, 2),
+                'daily_rate': breakdown['unit_base_rate'] if quote['rental_type'] == 'daily' else round(breakdown['unit_base_rate'] * 8.0, 2),
+                'rental_base_amount': breakdown['raw_base_rental'],
+                'season_name': breakdown['season_name'],
+                'seasonal_factor': breakdown['seasonal_factor'],
+                'seasonal_reason': breakdown['seasonal_reason'],
+                'demand_level': breakdown['demand_level'],
+                'demand_factor': breakdown['demand_factor'],
+                'demand_reason': breakdown['demand_reason'],
+                'adjusted_rental': breakdown['adjusted_rental'],
+                'demand_adjustment': breakdown['demand_adjustment'],
+                'requires_operator': quote_request.get('requires_operator', False),
+                'selected_operator_profile': quote_request.get('selected_operator_profile', quote_request.get('operator_id')),
+                'operator_charges': breakdown['operator_charges'],
+                'operator_explanation': breakdown['operator_explanation'],
+                'delivery_option': quote['pricing_breakdown']['delivery_option'],
+                'transport_charges': breakdown['transport_charges'],
+                'transport_explanation': breakdown['transport_explanation'],
+                'insurance_opt_in': quote_request.get('insurance_opt_in', False),
+                'insurance_charges': breakdown['insurance_charges'],
+                'micro_rental_shared': quote_request.get('micro_rental_shared', False),
+                'duration_discount_amount': breakdown['duration_discount_amount'],
+                'duration_discount_reason': breakdown['duration_discount_reason'],
+                'shared_coop_discount': breakdown['shared_coop_discount'],
+                'total_discounts': breakdown['total_discounts'],
+                'gst_tax': breakdown['taxes_amount'],
+                'item_total': breakdown['estimated_total'],
+                'is_available': available,
+                'has_conflict': quote['has_conflict'],
+                'conflict_warning': quote['conflict_message'],
+            })
+    except BookingWorkflowError as exc:
+        return Response({"error": str(exc.detail)}, status=exc.status_code)
+    except Equipment.DoesNotExist:
+        return Response({"error": "One or more approved equipment listings were not found."}, status=status.HTTP_404_NOT_FOUND)
+    except (TypeError, ValueError) as exc:
+        return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
     return Response({
-        "valid": not has_conflicts,
+        "valid": not has_unavailable_items,
         "items": validated_items,
         "total_cart_amount": round(total_cart_amount, 2),
         "currency": "INR",
-        "has_conflicts": has_conflicts
+        "has_conflicts": has_unavailable_items,
     })
 
 
 @api_view(['POST'])
 @permission_classes([permissions.IsAuthenticated])
 def check_equipment_availability_view(request):
-    """
-    Workflow Step 5: Check Equipment Availability.
-    Validates machinery status, maintenance, date parameters, and time slot conflicts
-    against active bookings ('Pending', 'Approved', 'In Progress').
-    """
-    equipment_id = request.data.get('equipment_id') or request.data.get('equipment')
-    if not equipment_id:
-        return Response({"error": "equipment_id is required."}, status=status.HTTP_400_BAD_REQUEST)
-
-    start_date_str = request.data.get('start_date')
-    end_date_str = request.data.get('end_date')
-
-    if not start_date_str or not end_date_str:
-        return Response({"error": "Both start_date and end_date are required."}, status=status.HTTP_400_BAD_REQUEST)
+    """Check a future date interval without leaking other Farmers' reservation records."""
+    if request.user.role not in {'Farmer', 'Owner', 'Admin'}:
+        return Response({"error": "Only Farmers, Owners, or Admins can check equipment availability."}, status=status.HTTP_403_FORBIDDEN)
+    if not hasattr(request.data, 'get'):
+        return Response({"error": "Availability request body must be a JSON object."}, status=status.HTTP_400_BAD_REQUEST)
+    equipment_raw = request.data.get('equipment_id') or request.data.get('equipment')
+    try:
+        equipment_id = int(equipment_raw)
+    except (ValueError, TypeError):
+        return Response({"error": "equipment_id must be an integer."}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        from .booking_services import parse_booking_window
+        start_dt, end_dt, _duration = parse_booking_window(
+            request.data.get('start_date'), request.data.get('end_date')
+        )
+    except BookingWorkflowError as exc:
+        return Response({"error": str(exc.detail)}, status=exc.status_code)
 
     try:
-        equipment = Equipment.objects.select_related('owner').get(
-            pk=equipment_id,
-            approval_status='Approved',
-        )
+        equipment = Equipment.objects.get(pk=equipment_id, approval_status='Approved')
     except Equipment.DoesNotExist:
         return Response({"error": f"Equipment #{equipment_id} not found."}, status=status.HTTP_404_NOT_FOUND)
-
-    try:
-        start_dt = datetime.fromisoformat(start_date_str.replace('Z', '+00:00'))
-        end_dt = datetime.fromisoformat(end_date_str.replace('Z', '+00:00'))
-    except Exception as e:
-        return Response({"error": f"Invalid date format: {str(e)}"}, status=status.HTTP_400_BAD_REQUEST)
-
-    from django.utils import timezone
-    if timezone.is_naive(start_dt):
-        start_dt = timezone.make_aware(start_dt)
-    if timezone.is_naive(end_dt):
-        end_dt = timezone.make_aware(end_dt)
-
-    if end_dt <= start_dt:
-        return Response({
-            "available": False,
-            "error": "End date must be strictly after start date.",
-            "reason": "INVALID_DATE_RANGE"
-        }, status=status.HTTP_400_BAD_REQUEST)
+    if request.user.role == 'Owner' and equipment.owner_id != request.user.id:
+        return Response({"error": "Owners may only check availability for their own listings."}, status=status.HTTP_403_FORBIDDEN)
 
     if not equipment.is_available:
         return Response({
@@ -383,27 +343,16 @@ def check_equipment_availability_view(request):
             "equipment_id": equipment.id,
             "equipment_title": equipment.title,
             "reason": "MAINTENANCE_OR_UNAVAILABLE",
-            "message": "This machine is currently flagged as unavailable or undergoing maintenance by its owner."
+            "message": "This machine is currently marked unavailable by its owner."
         }, status=status.HTTP_200_OK)
 
-    overlapping_bookings = Booking.objects.filter(
+    conflicts = Booking.objects.filter(
         equipment=equipment,
-        status__in=['Pending', 'Approved', 'In Progress'],
+        status__in=ACTIVE_BOOKING_STATUSES,
         start_date__lt=end_dt,
-        end_date__gt=start_dt
-    ).select_related('farmer')
-
-    has_conflict = overlapping_bookings.exists()
-
-    conflicts_data = []
-    for b in overlapping_bookings:
-        conflicts_data.append({
-            "booking_id": b.id,
-            "start_date": b.start_date.isoformat(),
-            "end_date": b.end_date.isoformat(),
-            "status": b.status
-        })
-
+        end_date__gt=start_dt,
+    )
+    has_conflict = conflicts.exists()
     return Response({
         "available": not has_conflict,
         "equipment_id": equipment.id,
@@ -411,6 +360,7 @@ def check_equipment_availability_view(request):
         "start_date": start_dt.isoformat(),
         "end_date": end_dt.isoformat(),
         "has_conflict": has_conflict,
-        "conflicts": conflicts_data,
-        "message": "Equipment is fully available for the selected dates." if not has_conflict else f"Selected dates conflict with {len(conflicts_data)} existing booking(s)."
+        "conflict_count": conflicts.count(),
+        "conflicts": [],
+        "message": "Equipment is available for the selected dates." if not has_conflict else "Selected dates overlap an existing reservation."
     }, status=status.HTTP_200_OK)

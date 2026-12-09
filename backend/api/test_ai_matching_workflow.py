@@ -3,7 +3,7 @@ from django.utils import timezone
 from django.test import TestCase
 from rest_framework.test import APIClient
 from rest_framework import status
-from api.models import User, Equipment, Booking, OperatorProfile, OperatorJobAssignment
+from api.models import User, Equipment, Booking, PaymentTransaction, OperatorProfile, OperatorJobAssignment
 from ai.equipment_matcher import find_and_rank_equipment_and_operators, check_equipment_schedule_availability
 
 class AIMatchingAndWorkflowTests(TestCase):
@@ -142,12 +142,15 @@ class AIMatchingAndWorkflowTests(TestCase):
     def test_ai_matching_algorithm_scoring_and_explanations(self):
         """Test 4 & 5: AI matching ranks suitable machines and operators with explainable metrics."""
         self.client.force_authenticate(user=self.farmer_user)
+        start = timezone.now() + timedelta(days=2)
         response = self.client.post('/api/ai/match/', {
             'farming_operation': 'Ploughing',
             'farmer_lat': 18.5204,
             'farmer_lng': 73.8567,
             'land_size': 3.0,
             'duration_hours': 5.0,
+            'start_date': start.isoformat(),
+            'end_date': (start + timedelta(hours=5)).isoformat(),
             'requires_operator': True
         }, format='json')
 
@@ -196,13 +199,46 @@ class AIMatchingAndWorkflowTests(TestCase):
         }, format='json')
         self.assertEqual(skip_res.status_code, status.HTTP_400_BAD_REQUEST)
 
-        # Valid transition sequence: Approved -> In Transit -> Arrived -> In Progress -> Completed -> Closed
-        self.client.patch(f'/api/bookings/{booking.id}/status/', {'status': 'In Transit'}, format='json')
-        self.client.patch(f'/api/bookings/{booking.id}/status/', {'status': 'Arrived'}, format='json')
-        self.client.patch(f'/api/bookings/{booking.id}/status/', {'status': 'In Progress'}, format='json')
-        self.client.patch(f'/api/bookings/{booking.id}/status/', {'status': 'Completed'}, format='json')
+        # Equipment-only delivery milestones are Owner-operated.
+        transit = self.client.patch(f'/api/bookings/{booking.id}/status/', {'status': 'In Transit'}, format='json')
+        self.assertEqual(transit.status_code, status.HTTP_200_OK, transit.data)
+        arrived = self.client.patch(f'/api/bookings/{booking.id}/status/', {'status': 'Arrived'}, format='json')
+        self.assertEqual(arrived.status_code, status.HTTP_200_OK, arrived.data)
+
+        # A status flag alone is not payment evidence: service cannot start yet.
+        unpaid_start = self.client.patch(
+            f'/api/bookings/{booking.id}/status/', {'status': 'In Progress'}, format='json'
+        )
+        self.assertEqual(unpaid_start.status_code, status.HTTP_400_BAD_REQUEST)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'Arrived')
+
+        # PaymentTransaction represents an already verified provider capture here;
+        # the Razorpay API tests separately exercise the verification boundary.
+        PaymentTransaction.objects.create(
+            booking=booking,
+            farmer=self.farmer_user,
+            razorpay_order_id=f'order_capture_{booking.id}',
+            razorpay_payment_id=f'pay_capture_{booking.id}',
+            amount=booking.total_cost,
+            status='Captured',
+        )
+        booking.payment_status = 'Captured'
+        booking.razorpay_order_id = f'order_capture_{booking.id}'
+        booking.razorpay_payment_id = f'pay_capture_{booking.id}'
+        booking.paid_at = timezone.now()
+        booking.save(update_fields=['payment_status', 'razorpay_order_id', 'razorpay_payment_id', 'paid_at'])
+
+        started = self.client.patch(
+            f'/api/bookings/{booking.id}/status/', {'status': 'In Progress'}, format='json'
+        )
+        self.assertEqual(started.status_code, status.HTTP_200_OK, started.data)
+        completed = self.client.patch(
+            f'/api/bookings/{booking.id}/status/', {'status': 'Completed'}, format='json'
+        )
+        self.assertEqual(completed.status_code, status.HTTP_200_OK, completed.data)
         close_res = self.client.patch(f'/api/bookings/{booking.id}/status/', {'status': 'Closed'}, format='json')
-        self.assertEqual(close_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(close_res.status_code, status.HTTP_200_OK, close_res.data)
 
         booking.refresh_from_db()
         self.assertEqual(booking.status, 'Closed')

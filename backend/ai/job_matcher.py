@@ -25,7 +25,7 @@ def haversine_distance(lat1, lon1, lat2, lon2):
     return R * c
 
 
-def rank_matching_operators_for_booking(booking, max_results=5):
+def rank_matching_operators_for_booking(booking, max_results=5, exclude_operator_ids=None):
     """
     Rank available verified operators for a specific booking using a weighted scoring model.
     Weights:
@@ -37,6 +37,9 @@ def rank_matching_operators_for_booking(booking, max_results=5):
     equipment = booking.equipment
     pickup_lat = float(equipment.location_latitude)
     pickup_lng = float(equipment.location_longitude)
+    farm_lat = float(booking.farm_latitude) if booking.farm_latitude is not None else pickup_lat
+    farm_lng = float(booking.farm_longitude) if booking.farm_longitude is not None else pickup_lng
+    machine_to_farm_km = haversine_distance(pickup_lat, pickup_lng, farm_lat, farm_lng)
     machinery_type = equipment.category
 
     # Eligible operators: verified, active, available AND online
@@ -44,17 +47,25 @@ def rank_matching_operators_for_booking(booking, max_results=5):
         verification_status='Verified',
         is_available=True,
         is_online=True,
-        user__is_active=True
+        current_latitude__isnull=False,
+        current_longitude__isnull=False,
+        user__is_active=True,
+        user__role='Operator'
     )
 
+    excluded_ids = set(exclude_operator_ids or [])
     scored_operators = []
 
     for op in candidates:
+        if op.id in excluded_ids:
+            continue
         # Check active overlapping assignments
         overlapping = OperatorJobAssignment.objects.filter(
             operator=op,
-            status__in=['ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 
-                        'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS']
+            status__in=['REQUESTED', 'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP',
+                        'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS'],
+            booking__start_date__lt=booking.end_date,
+            booking__end_date__gt=booking.start_date,
         ).exclude(booking=booking).exists()
 
         if overlapping:
@@ -63,36 +74,39 @@ def rank_matching_operators_for_booking(booking, max_results=5):
 
         # 1. Machinery Match
         supported = op.supported_machinery or []
-        if machinery_type in supported:
-            machinery_score = 30.0
-        elif len(supported) == 0:
-            machinery_score = 15.0
-        else:
-            machinery_score = 0.0
+        # Certification/category compatibility is a hard eligibility rule.
+        if machinery_type not in supported:
+            continue
+        machinery_score = 30.0
 
         # 2. Distance to pickup location
         dist_km = haversine_distance(op.current_latitude, op.current_longitude, pickup_lat, pickup_lng)
-        if dist_km > op.service_radius_km * 1.5:
-            # Exceeds operational radius significantly
+        if dist_km > op.service_radius_km or machine_to_farm_km > op.service_radius_km:
             continue
 
-        # Closer gets higher score, up to 35 pts
-        dist_score = max(0.0, 35.0 - (dist_km * 0.7))
+        # Closer gets higher score, up to 35 pts; farm route burden is a tie-breaker.
+        dist_score = max(0.0, 35.0 - (dist_km * 0.7) - (machine_to_farm_km * 0.15))
 
         # 3. Experience & Reliability Score
         exp_score = min(10.0, float(op.experience_years) * 1.5)
         rel_score = float(getattr(op, 'reliability_score', 4.8) or 4.8) * 2.0 # out of 10
         quality_score = exp_score + rel_score
 
-        # 4. Workload bonus (available now gets full 15 pts)
-        workload_score = 15.0
+        # Prefer operators with fewer existing assignments; overlapping work was
+        # excluded above and non-overlapping work remains schedulable.
+        workload_count = op.job_assignments.filter(status__in=[
+            'REQUESTED', 'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP',
+            'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS'
+        ]).count()
+        workload_score = max(5.0, 15.0 - (2.0 * workload_count))
 
         total_score = round(machinery_score + dist_score + quality_score + workload_score, 1)
 
         scored_operators.append({
             'operator': op,
             'distance_km': round(dist_km, 1),
-            'estimated_travel_minutes': max(5, int(dist_km * 3)), # approx 20 km/h rural speed
+            'distance_to_farm_km': round(machine_to_farm_km, 1),
+            'estimated_travel_minutes': max(5, int((dist_km + machine_to_farm_km) * 3)), # approx 20 km/h rural speed
             'score': total_score,
             'machinery_match': (machinery_type in supported)
         })

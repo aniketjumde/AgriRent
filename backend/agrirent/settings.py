@@ -1,4 +1,5 @@
 import os
+import sys
 import urllib.parse
 from pathlib import Path
 from datetime import timedelta
@@ -69,6 +70,11 @@ TEMPLATES = [
 WSGI_APPLICATION = 'agrirent.wsgi.application'
 
 # Database configuration: Local PostgreSQL or local SQLite
+# Any Django test command is forced onto an isolated in-memory SQLite database,
+# even if production database environment variables are present. Test runs must
+# never target a configured production Supabase/PostgreSQL database.
+AGRIRENT_TEST_MODE = os.environ.get('AGRIRENT_TEST_MODE', '').lower() in {'1', 'true', 'yes'} or 'test' in sys.argv[1:]
+
 DATABASE_URL = os.environ.get('DATABASE_URL')
 DB_NAME = os.environ.get('DB_NAME', '')
 DB_USER = os.environ.get('DB_USER', '')
@@ -91,7 +97,15 @@ def is_placeholder_database_url(url):
     return any(item in lower for item in placeholders)
 
 
-if DATABASE_URL and not is_placeholder_database_url(DATABASE_URL):
+if AGRIRENT_TEST_MODE:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': ':memory:',
+            'TEST': {'NAME': ':memory:'},
+        }
+    }
+elif DATABASE_URL and not is_placeholder_database_url(DATABASE_URL):
     parsed_db = urllib.parse.urlparse(DATABASE_URL)
     query_params = urllib.parse.parse_qs(parsed_db.query)
     ssl_mode = os.environ.get(
