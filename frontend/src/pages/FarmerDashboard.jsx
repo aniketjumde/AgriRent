@@ -578,7 +578,7 @@ export default function FarmerDashboard() {
         body: JSON.stringify({ items: batchItems })
       });
 
-      alert("Equipment booking requests successfully submitted and price-locked! Redirecting to payment & tracking...");
+      alert("Slots are temporarily reserved. Pay each booking in My Bookings before the payment hold expires; requests are sent to owners only after verified payment.");
       setCartItems([]);
       setIsCartOpen(false);
       setActiveSubTab('my-bookings');
@@ -884,7 +884,7 @@ export default function FarmerDashboard() {
         })
       });
 
-      setReceiptData({
+      if (!data.payment_before_approval) setReceiptData({
         bookingId: data.id,
         equipmentId: bookingListing.id,
         equipmentTitle: bookingListing.title,
@@ -921,6 +921,7 @@ export default function FarmerDashboard() {
       setRequiresOperator(false);
       setNotes('');
       setSelectedDetailListing(null);
+      if (data.payment_before_approval) await handlePayWithRazorpay(data);
       loadDashboardData();
     } catch (err) {
       alert('Booking failed: ' + err.message);
@@ -1088,6 +1089,14 @@ export default function FarmerDashboard() {
     }
   };
 
+  const handleVerifyService = async (bookingId) => {
+    if (!window.confirm('Confirm the service was completed?')) return;
+    try {
+      await apiFetch(`/api/bookings/${bookingId}/verify-service/`, { method: 'POST' });
+      await loadDashboardData();
+    } catch (error) { alert(`Could not verify service: ${error.message}`); }
+  };
+
   const handleCloseBooking = async (bookingId) => {
     if (!window.confirm("Are you sure you want to close this completed booking? AgriRent does not automatically release funds or process owner payouts.")) return;
     try {
@@ -1233,10 +1242,11 @@ export default function FarmerDashboard() {
         })
       });
 
-      alert(`Booking request #${res.id} created with the server-validated price. Status: Pending Owner Approval.`);
+      alert(`Slot temporarily reserved for booking #${res.id}. Pay the full amount before the hold expires to submit your request.`);
       setReviewModalOpen(false);
       setActiveSubTab('my-bookings');
       navigate('/dashboard/my-bookings');
+      if (res.payment_before_approval) await handlePayWithRazorpay(res);
       loadDashboardData();
     } catch (e) {
       alert("Booking creation error: " + e.message);
@@ -2260,7 +2270,8 @@ export default function FarmerDashboard() {
                       </div>
                       <div className="space-y-1 text-xs">
                         <h4 className="font-extrabold text-sm text-slate-805 dark:text-slate-105">{b.equipment_details?.title}</h4>
-                        <p className="text-slate-450">Daily Rate: ₹{b.equipment_details?.rental_price_per_hour}/day • Option: <strong>{b.delivery_option}</strong></p>
+                        <p className="text-slate-450">Hourly Rate: ₹{b.equipment_details?.rental_price_per_hour}/hour • Option: <strong>{b.delivery_option}</strong></p>
+                        {b.work_duration_seconds != null && <p className="text-slate-450">Recorded work: {(b.work_duration_seconds / 3600).toFixed(2)} hours</p>}
                         {b.actions?.pay?.reason && b.payment_status === 'Pending' && <p className="text-slate-455">Payment: {b.actions.pay.reason}</p>}
                         
                         <div className="flex flex-wrap gap-1.5 py-1">
@@ -2340,7 +2351,7 @@ export default function FarmerDashboard() {
                             ✓ Paid
                           </span>
                         )}
-                        {(b.status === 'Pending' || b.status === 'Approved') && (
+                        {(b.status === 'Pending' || b.status === 'Approved' || (b.equipment_returned_at && ['Awaiting Dispatch', 'In Transit', 'Arrived'].includes(b.status))) && (
                           <button
                             onClick={() => handleCancelBooking(b.id)}
                             className="px-2.5 py-1 border border-red-200 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/20 rounded-lg text-[10px] font-bold"
@@ -2351,6 +2362,7 @@ export default function FarmerDashboard() {
                         {b.status === 'Completed' && b.requires_return_confirmation && !b.equipment_returned_at && (
                           <span className="text-amber-600 text-[10px] font-bold">Awaiting owner return confirmation</span>
                         )}
+                        {b.actions?.verify_service?.allowed && <button onClick={() => handleVerifyService(b.id)} className="px-2.5 py-1 bg-emerald-600 text-white rounded-lg text-[10px] font-bold">Verify completed service</button>}
                         {b.actions?.close?.allowed && (
                           <button
                             onClick={() => handleCloseBooking(b.id)}

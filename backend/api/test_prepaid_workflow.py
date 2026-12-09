@@ -1,0 +1,207 @@
+from datetime import timedelta
+import hashlib
+import hmac
+from unittest.mock import Mock, patch
+from django.test import TestCase, override_settings
+from django.utils import timezone
+from rest_framework.test import APIClient
+from api.models import Booking, Equipment, Notification, OperatorJobAssignment, OperatorProfile, User
+from api.prepaid_expiry import expire_prepaid_bookings
+
+
+@override_settings(RAZORPAY_KEY_ID='rzp_test_unit_key', RAZORPAY_KEY_SECRET='unit_secret',
+                   BOOKING_PAYMENT_HOLD_MINUTES=15, BOOKING_APPROVAL_TIMEOUT_HOURS=24)
+class PrepaidWorkflowTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.farmer = User.objects.create_user(username='pre_f', email='pre_f@example.test', role='Farmer')
+        self.owner = User.objects.create_user(username='pre_o', email='pre_o@example.test', role='Owner')
+        self.operator = User.objects.create_user(username='pre_op', email='pre_op@example.test', role='Operator')
+        self.profile = OperatorProfile.objects.create(user=self.operator, verification_status='Verified', is_available=True,
+            is_online=True, current_latitude=18.52, current_longitude=73.85, supported_machinery=['Tractor'], service_radius_km=50)
+        self.equipment = Equipment.objects.create(owner=self.owner, title='Prepaid tractor', category='Tractor',
+            rental_price_per_hour=500, approval_status='Approved', is_available=True,
+            location_latitude=18.52, location_longitude=73.85)
+        self.start = timezone.now() + timedelta(days=2)
+        self.client.force_authenticate(self.farmer)
+
+    def reserve(self, operator=True):
+        quote = self.client.post('/api/pricing/quote/', {'equipment_id': self.equipment.id,
+            'start_date': self.start.isoformat(), 'end_date': (self.start+timedelta(hours=4)).isoformat(),
+            'rental_type': 'hourly', 'duration': 4, 'farmer_lat': 18.52, 'farmer_lng': 73.85,
+            'farm_address': 'Test field', 'requires_operator': operator, 'delivery_option': 'Pickup'}, format='json')
+        self.assertEqual(quote.status_code, 200, quote.data)
+        res = self.client.post('/api/bookings/', {'equipment': self.equipment.id, 'quote_id': quote.data['quote_id']}, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        return Booking.objects.get(pk=res.data['id'])
+
+    def pay(self, booking):
+        gateway = Mock()
+        gateway.order.create.side_effect = lambda data: {'id': 'order_prepaid_unit', 'amount': data['amount'], 'currency': 'INR'}
+        gateway.payment.fetch.return_value = {'id': 'pay_prepaid_unit', 'order_id': 'order_prepaid_unit',
+            'amount': int(booking.total_cost * 100), 'currency': 'INR', 'status': 'captured'}
+        signature = hmac.new(b'unit_secret', b'order_prepaid_unit|pay_prepaid_unit', hashlib.sha256).hexdigest()
+        self.client.force_authenticate(self.farmer)
+        with patch('api.payment_views.get_razorpay_client', return_value=gateway):
+            order = self.client.post('/api/payments/razorpay/order/', {'booking_id': booking.id}, format='json')
+            self.assertEqual(order.status_code, 200, order.data)
+            self.assertEqual(order.data['amount'], int(booking.total_cost * 100))
+            bad = self.client.post('/api/payments/razorpay/verify/', {'booking_id': booking.id,
+                'razorpay_order_id': order.data['order_id'], 'razorpay_payment_id': 'pay_prepaid_unit',
+                'razorpay_signature': '0'*64}, format='json')
+            self.assertEqual(bad.status_code, 400)
+            paid = self.client.post('/api/payments/razorpay/verify/', {'booking_id': booking.id,
+                'razorpay_order_id': order.data['order_id'], 'razorpay_payment_id': 'pay_prepaid_unit',
+                'razorpay_signature': signature}, format='json')
+            self.assertEqual(paid.status_code, 200, paid.data)
+        booking.refresh_from_db()
+        return gateway
+
+    def test_operator_workflow_with_verified_full_payment(self):
+        booking = self.reserve()
+        self.assertFalse(Notification.objects.filter(user=self.owner).exists())
+        self.client.force_authenticate(self.owner)
+        self.assertNotIn(booking.id, [item['id'] for item in self.client.get('/api/bookings/').data])
+        self.assertEqual(self.client.patch(f'/api/bookings/{booking.id}/status/', {'status':'Approved'}, format='json').status_code, 400)
+        self.pay(booking)
+        self.assertEqual(booking.payment_status, 'Captured')
+        self.assertTrue(booking.owner_approval_deadline)
+        self.client.force_authenticate(self.owner)
+        self.assertIn(booking.id, [item['id'] for item in self.client.get('/api/bookings/').data])
+        approved = self.client.patch(f'/api/bookings/{booking.id}/status/', {'status':'Approved'}, format='json')
+        self.assertEqual(approved.status_code, 200, approved.data)
+        assignment = OperatorJobAssignment.objects.get(booking=booking, status='REQUESTED')
+        self.client.force_authenticate(self.operator)
+        self.assertEqual(self.client.post(f'/api/operator/jobs/{assignment.id}/accept/').status_code, 200)
+        for state in ['TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP']:
+            res = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status':state}, format='json')
+            self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status':'MACHINE_COLLECTED'}, format='json').status_code, 409)
+        self.client.force_authenticate(self.owner)
+        self.assertEqual(self.client.post(f'/api/operator/jobs/{assignment.id}/confirm-handover/').status_code, 200)
+        self.client.force_authenticate(self.operator)
+        for state in ['MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM']:
+            res = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status':state}, format='json')
+            self.assertEqual(res.status_code, 200, res.data)
+        with patch('django.utils.timezone.now', return_value=self.start+timedelta(minutes=1)):
+            started = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status':'IN_PROGRESS'}, format='json')
+            self.assertEqual(started.status_code, 200, started.data)
+        with patch('django.utils.timezone.now', return_value=self.start+timedelta(hours=1)):
+            done = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status':'COMPLETED'}, format='json')
+            self.assertEqual(done.status_code, 200, done.data)
+        self.client.force_authenticate(self.owner)
+        premature = self.client.patch(f'/api/bookings/{booking.id}/status/', {'status':'Closed'}, format='json')
+        self.assertEqual(premature.status_code, 400)
+        self.client.force_authenticate(self.farmer)
+        verified = self.client.post(f'/api/bookings/{booking.id}/verify-service/')
+        self.assertEqual(verified.status_code, 200, verified.data)
+        self.assertEqual(verified.data['status'], 'Completed')
+        self.client.force_authenticate(self.owner)
+        returned = self.client.post(f'/api/bookings/{booking.id}/confirm-return/')
+        self.assertEqual(returned.status_code, 200, returned.data)
+        self.assertEqual(returned.data['status'], 'Closed')
+        self.assertEqual(returned.data['work_duration_seconds'], 3540)
+
+    def test_expired_unpaid_hold_is_cancelled_without_refund(self):
+        booking = self.reserve(operator=False)
+        booking.payment_hold_expires_at = timezone.now() - timedelta(seconds=1)
+        booking.save(update_fields=['payment_hold_expires_at'])
+        with patch('api.payment_views.refund_cancelled_booking') as refund:
+            expired, attempts = expire_prepaid_bookings()
+        booking.refresh_from_db()
+        self.assertEqual((expired, attempts, booking.status), (1, 0, 'Cancelled'))
+        refund.assert_not_called()
+
+    def test_expired_owner_review_initiates_refund(self):
+        booking = self.reserve(operator=False)
+        self.pay(booking)
+        booking.owner_approval_deadline = timezone.now() - timedelta(seconds=1)
+        booking.save(update_fields=['owner_approval_deadline'])
+        with patch('api.payment_views.refund_cancelled_booking') as refund:
+            expired, attempts = expire_prepaid_bookings()
+        booking.refresh_from_db()
+        self.assertEqual((expired, attempts, booking.status), (1, 1, 'Cancelled'))
+        refund.assert_called_once()
+
+    def test_equipment_only_rejection_requests_provider_refund(self):
+        booking = self.reserve(operator=False)
+        gateway = self.pay(booking)
+        gateway.payment.refund.return_value = {'id': 'rfnd_prepaid_unit', 'amount': int(booking.total_cost*100), 'status': 'processed'}
+        self.client.force_authenticate(self.owner)
+        with patch('api.payment_views.get_razorpay_client', return_value=gateway):
+            rejected = self.client.patch(f'/api/bookings/{booking.id}/status/', {'status':'Rejected'}, format='json')
+        self.assertEqual(rejected.status_code, 200, rejected.data)
+        self.assertEqual(rejected.data['payment_status'], 'Refunded')
+        gateway.payment.refund.assert_called_once()
+        self.assertEqual(Booking.objects.get(pk=booking.id).status, 'Rejected')
+
+    def test_no_operator_then_cancel_refunds(self):
+        self.profile.is_online = False
+        self.profile.save(update_fields=['is_online'])
+        booking = self.reserve()
+        gateway = self.pay(booking)
+        gateway.payment.refund.return_value = {'id': 'rfnd_unavailable', 'amount': int(booking.total_cost*100), 'status': 'processed'}
+        self.client.force_authenticate(self.owner)
+        approved = self.client.patch(f'/api/bookings/{booking.id}/status/', {'status':'Approved'}, format='json')
+        self.assertEqual(approved.data['operator_dispatch_status'], 'NO_ELIGIBLE_OPERATOR')
+        self.client.force_authenticate(self.farmer)
+        with patch('api.payment_views.get_razorpay_client', return_value=gateway):
+            cancelled = self.client.patch(f'/api/bookings/{booking.id}/status/', {'status':'Cancelled'}, format='json')
+        self.assertEqual(cancelled.status_code, 200, cancelled.data)
+        self.assertEqual(cancelled.data['payment_status'], 'Refunded')
+        gateway.payment.refund.assert_called_once()
+
+    def test_paid_after_expiry_is_not_submitted_and_refund_is_scheduled(self):
+        booking = self.reserve(operator=False)
+        gateway = Mock()
+        gateway.order.create.side_effect = lambda data: {'id':'order_late_unit', 'amount':data['amount'], 'currency':'INR'}
+        gateway.payment.fetch.return_value = {'id':'pay_late_unit', 'order_id':'order_late_unit',
+            'amount':int(booking.total_cost*100), 'currency':'INR', 'status':'captured'}
+        signature = hmac.new(b'unit_secret', b'order_late_unit|pay_late_unit', hashlib.sha256).hexdigest()
+        with patch('api.payment_views.get_razorpay_client', return_value=gateway):
+            order = self.client.post('/api/payments/razorpay/order/', {'booking_id':booking.id}, format='json')
+            self.assertEqual(order.status_code, 200, order.data)
+            Booking.objects.filter(pk=booking.id).update(payment_hold_expires_at=timezone.now()-timedelta(seconds=1))
+            with patch('api.payment_views._auto_refund_closed_booking') as refund, self.captureOnCommitCallbacks(execute=True):
+                paid = self.client.post('/api/payments/razorpay/verify/', {'booking_id':booking.id,
+                    'razorpay_order_id':'order_late_unit', 'razorpay_payment_id':'pay_late_unit',
+                    'razorpay_signature':signature}, format='json')
+            self.assertEqual(paid.status_code, 200, paid.data)
+            refund.assert_called_once_with(booking.id)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'Cancelled')
+        self.assertIsNone(booking.booking_submitted_at)
+        self.client.force_authenticate(self.owner)
+        self.assertNotIn(booking.id, [item['id'] for item in self.client.get('/api/bookings/').data])
+
+    def test_slot_reserved_while_payment_pending(self):
+        booking = self.reserve(operator=False)
+        response = self.client.post('/api/equipment/availability/', {'equipment_id':self.equipment.id,
+            'start_date':self.start.isoformat(), 'end_date':(self.start+timedelta(hours=4)).isoformat()}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(response.data['available'])
+        self.assertEqual(booking.status, 'Pending')
+
+    def test_equipment_only_full_journey_and_return_before_verification(self):
+        booking = self.reserve(operator=False)
+        self.pay(booking)
+        self.client.force_authenticate(self.owner)
+        for state in ('Approved', 'In Transit', 'Arrived'):
+            result = self.client.patch(f'/api/bookings/{booking.id}/status/', {'status':state}, format='json')
+            self.assertEqual(result.status_code, 200, result.data)
+        with patch('django.utils.timezone.now', return_value=self.start+timedelta(minutes=2)):
+            started = self.client.patch(f'/api/bookings/{booking.id}/status/', {'status':'In Progress'}, format='json')
+            self.assertEqual(started.status_code, 200, started.data)
+        with patch('django.utils.timezone.now', return_value=self.start+timedelta(minutes=22)):
+            done = self.client.patch(f'/api/bookings/{booking.id}/status/', {'status':'Completed'}, format='json')
+            self.assertEqual(done.status_code, 200, done.data)
+        self.assertFalse(OperatorJobAssignment.objects.filter(booking=booking).exists())
+        returned = self.client.post(f'/api/bookings/{booking.id}/confirm-return/')
+        self.assertEqual(returned.status_code, 200, returned.data)
+        self.assertEqual(returned.data['status'], 'Completed')
+        self.client.force_authenticate(self.farmer)
+        verified = self.client.post(f'/api/bookings/{booking.id}/verify-service/')
+        self.assertEqual(verified.status_code, 200, verified.data)
+        self.assertEqual(verified.data['status'], 'Closed')
+        replay = self.client.post(f'/api/bookings/{booking.id}/verify-service/')
+        self.assertEqual(replay.status_code, 200, replay.data)

@@ -8,8 +8,9 @@ from rest_framework.response import Response
 from django.db.models import Q
 
 from .models import Equipment, Booking, OperatorProfile
+from .reservation_rules import conflicting_reservations
 from .booking_services import (
-    ACTIVE_BOOKING_STATUSES, BookingWorkflowError, quote_snapshot_for_request,
+    BookingWorkflowError, quote_snapshot_for_request,
 )
 from .serializers import EquipmentSerializer
 from .pricing_engine import (
@@ -122,12 +123,7 @@ def nearby_equipment_view(request):
         # Check booking slot conflicts
         is_slot_conflicted = False
         if start_date and end_date:
-            conflicts = Booking.objects.filter(
-                equipment=eq,
-                status__in=ACTIVE_BOOKING_STATUSES,
-                start_date__lt=end_date,
-                end_date__gt=start_date
-            ).exists()
+            conflicts = conflicting_reservations(eq, start_date, end_date).exists()
             if conflicts:
                 is_slot_conflicted = True
 
@@ -346,12 +342,7 @@ def check_equipment_availability_view(request):
             "message": "This machine is currently marked unavailable by its owner."
         }, status=status.HTTP_200_OK)
 
-    conflicts = Booking.objects.filter(
-        equipment=equipment,
-        status__in=ACTIVE_BOOKING_STATUSES,
-        start_date__lt=end_dt,
-        end_date__gt=start_dt,
-    )
+    conflicts = conflicting_reservations(equipment, start_dt, end_dt)
     has_conflict = conflicts.exists()
     return Response({
         "available": not has_conflict,
@@ -362,5 +353,5 @@ def check_equipment_availability_view(request):
         "has_conflict": has_conflict,
         "conflict_count": conflicts.count(),
         "conflicts": [],
-        "message": "Equipment is available for the selected dates." if not has_conflict else "Selected dates overlap an existing reservation."
+        "message": "Equipment is available for the selected dates." if not has_conflict else "The requested dates conflict with a reservation or a machine not yet returned."
     }, status=status.HTTP_200_OK)

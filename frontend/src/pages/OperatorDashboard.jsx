@@ -1068,7 +1068,8 @@ export default function OperatorDashboard() {
                         </h5>
 
                         {/* Step 1: Start Travel to Pickup */}
-                        {selectedJob.status === 'ACCEPTED' && (
+                        {selectedJob.status === 'ACCEPTED' && !selectedJob.actions?.travel_to_pickup?.allowed && <p className="text-xs text-amber-600">{selectedJob.actions?.travel_to_pickup?.reason || 'Travel is not available yet.'}</p>}
+                        {selectedJob.status === 'ACCEPTED' && selectedJob.actions?.travel_to_pickup?.allowed && (
                           <button
                             onClick={() => handleStatusTransition('TRAVELLING_TO_PICKUP', 'Operator started driving to pickup location.')}
                             disabled={actionLoading}

@@ -216,17 +216,18 @@ class BookingLifecycleTestCase(TestCase):
         self.assertFalse(booking.requires_operator)
         self.client.force_authenticate(user=self.owner)
         url = f'/api/bookings/{booking.id}/status/'
-        for state in ('Approved', 'In Transit', 'Arrived'):
+        denied = self.client.patch(url, {'status': 'Approved'}, format='json')
+        self.assertEqual(denied.status_code, 400, denied.data)
+        # This fixture models a verified capture; no external payment occurs.
+        from api.payment_views import _record_capture
+        payment = PaymentTransaction.objects.create(booking=booking, farmer=self.farmer,
+            razorpay_order_id='order_no_operator_fixture', amount=booking.total_cost, status='Pending')
+        _record_capture(payment, booking, 'pay_no_operator_fixture')
+        result = self.client.patch(url, {'status': 'Approved'}, format='json')
+        self.assertEqual(result.status_code, 200, result.data)
+        for state in ('In Transit', 'Arrived'):
             result = self.client.patch(url, {'status': state}, format='json')
             self.assertEqual(result.status_code, 200, result.data)
-        denied = self.client.patch(url, {'status': 'In Progress'}, format='json')
-        self.assertEqual(denied.status_code, 400)
-        booking.refresh_from_db()
-        self.assertEqual(booking.status, 'Arrived')
-        # A database fixture, not a live or test-mode provider transaction.
-        PaymentTransaction.objects.create(booking=booking, farmer=self.farmer,
-            razorpay_order_id='order_no_operator_fixture', razorpay_payment_id='pay_no_operator_fixture',
-            amount=booking.total_cost, status='Captured')
         too_early = self.client.patch(url, {'status': 'In Progress'}, format='json')
         self.assertEqual(too_early.status_code, 400, too_early.data)
         booking.start_date = timezone.now() - timezone.timedelta(minutes=1)
@@ -239,8 +240,10 @@ class BookingLifecycleTestCase(TestCase):
         self.assertEqual(premature.status_code, 400)
         returned = self.client.post(f'/api/bookings/{booking.id}/confirm-return/')
         self.assertEqual(returned.status_code, 200, returned.data)
-        result = self.client.patch(url, {'status': 'Closed'}, format='json')
-        self.assertEqual(result.status_code, 200, result.data)
+        self.client.force_authenticate(user=self.farmer)
+        verified = self.client.post(f'/api/bookings/{booking.id}/verify-service/')
+        self.assertEqual(verified.status_code, 200, verified.data)
+        self.assertEqual(verified.data['status'], 'Closed')
         booking.refresh_from_db()
         self.assertEqual(booking.status, 'Closed')
         self.assertFalse(booking.operator_assignments.exists())

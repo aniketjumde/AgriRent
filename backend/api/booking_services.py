@@ -5,6 +5,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
+from django.conf import settings
 from django.utils import timezone
 from rest_framework.exceptions import APIException
 
@@ -296,12 +297,8 @@ def _create_booking_for_quote(user, request_data, quote, equipment):
         if not _field_matches_quote(name, request_data, quote_payload):
             raise BookingWorkflowError(f'{name} does not match the accepted quote. Request a fresh quote.', 409)
 
-    overlapping = Booking.objects.filter(
-        equipment=equipment,
-        status__in=ACTIVE_BOOKING_STATUSES,
-        start_date__lt=quote.end_date,
-        end_date__gt=quote.start_date,
-    ).exists()
+    from .reservation_rules import conflicting_reservations
+    overlapping = conflicting_reservations(equipment, quote.start_date, quote.end_date).exists()
     if overlapping:
         raise BookingWorkflowError('Conflicting equipment reservation detected for the selected dates.', 409)
 
@@ -344,6 +341,8 @@ def _create_booking_for_quote(user, request_data, quote, equipment):
         escrow_status='N/A',
         payment_status='Pending',
         requires_return_confirmation=True,
+        payment_before_approval=True,
+        payment_hold_expires_at=timezone.now() + timezone.timedelta(minutes=max(1, settings.BOOKING_PAYMENT_HOLD_MINUTES)),
         micro_rental_shared=quote_payload['micro_rental_shared'],
         insurance_opt_in=quote_payload['insurance_opt_in'],
         insurance_claim_status='N/A' if not quote_payload['insurance_opt_in'] else 'Pending Policy Confirmation',
@@ -356,10 +355,7 @@ def _create_booking_for_quote(user, request_data, quote, equipment):
     quote.booking = booking
     quote.consumed_at = timezone.now()
     quote.save(update_fields=['booking', 'consumed_at'])
-    Notification.objects.create(
-        user=equipment.owner,
-        content=f"New booking request #{booking.id} from {user.username} for {equipment.title} (₹{booking.total_cost}).",
-    )
+    # The owner is notified only after a verified capture makes the request actionable.
     return booking
 
 

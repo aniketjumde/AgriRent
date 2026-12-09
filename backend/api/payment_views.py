@@ -224,7 +224,7 @@ def _notify_payment_captured(booking, payment_id):
         user=booking.farmer,
         content=f"Payment of ₹{booking.total_cost} captured for Booking #{booking.id}.",
     )
-    if booking.equipment.owner_id != booking.farmer_id:
+    if booking.equipment.owner_id != booking.farmer_id and (not booking.payment_before_approval or booking.booking_submitted_at):
         Notification.objects.create(
             user=booking.equipment.owner,
             content=f"Payment was captured for Booking #{booking.id} ({booking.equipment.title}).",
@@ -253,6 +253,15 @@ def _record_capture(payment, booking, payment_id, signature=None):
     ).exclude(pk=payment.pk).exists()
     booking_already_settled = booking.payment_status in {"Captured", "Refund Pending", "Refunded"}
     is_duplicate = other_capture_exists or booking_already_settled
+
+    if (not is_duplicate and booking.payment_before_approval and booking.status == 'Pending'
+            and (not booking.payment_hold_expires_at or booking.payment_hold_expires_at <= timezone.now())):
+        # The slot is no longer held; preserve the real capture and refund it.
+        from .workflow_service import record_booking_status_event
+        booking.status = 'Cancelled'
+        booking.prepayment_expired = True
+        booking.save(update_fields=['status', 'prepayment_expired'])
+        record_booking_status_event(booking, 'Pending', 'Cancelled')
 
     if payment.status in {"Captured", "Refund Pending", "Refunded"} and payment.razorpay_payment_id != payment_id:
         # A second successful payment can exist for one Razorpay order. Keep an audit row
@@ -304,6 +313,13 @@ def _record_capture(payment, booking, payment_id, signature=None):
     booking.razorpay_payment_id = payment_id
     booking.paid_at = timezone.now()
     booking.escrow_status = resolve_booking_escrow_status(booking)
+    if booking.payment_before_approval and not closed_booking and booking.status == 'Pending':
+        deadline = timezone.now() + timezone.timedelta(hours=max(1, settings.BOOKING_APPROVAL_TIMEOUT_HOURS))
+        booking.owner_approval_deadline = min(deadline, booking.start_date)
+        booking.booking_submitted_at = timezone.now()
+        booking.save(update_fields=['owner_approval_deadline', 'booking_submitted_at'])
+        Notification.objects.create(user=booking.equipment.owner,
+            content=f'Paid booking request #{booking.id} is ready for review.')
     # A captured payment does not itself approve or activate the booking.
     booking.save(update_fields=["payment_status", "razorpay_order_id", "razorpay_payment_id", "paid_at", "escrow_status"])
     _notify_payment_captured(booking, payment_id)

@@ -755,8 +755,25 @@ def update_job_status_transition_view(request, pk):
             if assignment.expires_at and assignment.expires_at <= timezone.now() and current_status == 'REQUESTED':
                 return Response({"error": "This operator offer has expired."}, status=status.HTTP_410_GONE)
 
+            if target_status == 'CANCELLED' and not booking.equipment_returned_at and (current_status in {'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM'} or assignment.owner_handover_confirmed_at):
+                return Response({'error': 'The machine has left pickup; arrange a safe return before cancelling.'}, status=status.HTTP_409_CONFLICT)
+
+            if booking.equipment_returned_at and target_status != 'CANCELLED':
+                return Response({'error': 'The machinery was returned; the assignment cannot continue.'}, status=status.HTTP_409_CONFLICT)
+
+            if target_status == 'MACHINE_COLLECTED':
+                from .reservation_rules import outstanding_machinery
+                if outstanding_machinery(booking.equipment).exclude(pk=booking.pk).exists():
+                    return Response({'error': 'Another booking has not yet returned this machine.'}, status=status.HTTP_409_CONFLICT)
+
             if target_status == 'MACHINE_COLLECTED' and not assignment.owner_handover_confirmed_at:
                 return Response({'error': 'The equipment owner must confirm handover before collection.'}, status=status.HTTP_409_CONFLICT)
+
+            if target_status == 'TRAVELLING_TO_PICKUP':
+                from .booking_eligibility import travel_reason
+                reason = travel_reason(booking)
+                if reason:
+                    return Response({'error': reason}, status=status.HTTP_409_CONFLICT)
 
             if target_status == 'IN_PROGRESS':
                 from .booking_eligibility import start_reason

@@ -674,18 +674,18 @@ export default function OwnerDashboard() {
                     <p className="text-slate-450">Booking total: <strong className="text-slate-705 dark:text-emerald-400">₹{b.total_cost}</strong></p>
                   </div>
                   <div className="flex gap-2">
-                    <button
+                    {b.actions?.review?.allowed && <button
                       onClick={() => handleBookingStatus(b.id, 'Approved')}
                       className="p-2 bg-emerald-50 dark:bg-emerald-950/20 text-emerald-600 dark:text-emerald-400 rounded-lg hover:bg-emerald-650 hover:text-white transition-all text-xs font-bold flex items-center gap-1"
                     >
                       <Check className="w-4 h-4" /> Approve
-                    </button>
-                    <button
+                    </button>}
+                    {b.actions?.review?.allowed && <button
                       onClick={() => handleBookingStatus(b.id, 'Rejected')}
                       className="p-2 bg-red-50 dark:bg-red-950/20 text-red-600 dark:text-red-400 rounded-lg hover:bg-red-650 hover:text-white transition-all text-xs font-bold flex items-center gap-1"
                     >
                       <X className="w-4 h-4" /> Reject
-                    </button>
+                    </button>}
                     <button
                       onClick={() => openChat(b)}
                       className="p-2 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 rounded-lg hover:bg-slate-200 transition-all text-xs font-bold"
@@ -722,6 +722,8 @@ export default function OwnerDashboard() {
                     </div>
                     <p className="text-slate-500 font-medium">Farmer: <strong className="text-slate-700 dark:text-slate-300">{b.farmer_name}</strong></p>
                     <p className="text-slate-450">Dates: {new Date(b.start_date).toLocaleDateString()} to {new Date(b.end_date).toLocaleDateString()} • Option: <strong>{b.delivery_option}</strong></p>
+                    {b.work_duration_seconds != null && <p className="text-slate-450">Recorded work: {(b.work_duration_seconds / 3600).toFixed(2)} hours</p>}
+                    {b.status === 'Approved' && !b.requires_operator && b.actions?.dispatch_equipment?.reason && <p className="text-slate-450">{b.actions.dispatch_equipment.reason}</p>}
                     {b.status === 'Arrived' && b.actions?.start?.reason && <p className="text-slate-450">{b.actions.start.reason}</p>}
                     <p className="text-slate-400">Booking ID: <strong className="text-slate-700 dark:text-slate-350">#AGR-{b.id}</strong></p>
                   </div>
@@ -749,7 +751,7 @@ export default function OwnerDashboard() {
                         ✓ Operator Assigned
                       </span>
                     )}
-                    {!b.requires_operator && (['Approved', 'In Transit'].includes(b.status) || (b.status === 'Arrived' && b.actions?.start?.allowed)) && (
+                    {!b.requires_operator && ((b.status === 'Approved' && b.actions?.dispatch_equipment?.allowed) || b.status === 'In Transit' || (b.status === 'Arrived' && b.actions?.start?.allowed)) && (
                       <button
                         onClick={() => handleBookingStatus(b.id, b.status === 'Approved' ? 'In Transit' : b.status === 'In Transit' ? 'Arrived' : 'In Progress')}
                         className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-750 text-white rounded-lg text-xs font-bold transition-all shadow-sm"

@@ -307,6 +307,7 @@ class OperatorJobAssignmentSerializer(serializers.ModelSerializer):
 
 
 class BookingSerializer(serializers.ModelSerializer):
+    work_duration_seconds = serializers.SerializerMethodField()
     farmer_name = serializers.CharField(source='farmer.username', read_only=True)
     farmer_reliability = serializers.FloatField(source='farmer.reliability_score', read_only=True)
     equipment_details = EquipmentSerializer(source='equipment', read_only=True)
@@ -327,15 +328,20 @@ class BookingSerializer(serializers.ModelSerializer):
         fields = (
             'id', 'equipment', 'equipment_details', 'farmer', 'farmer_name',
             'farmer_reliability', 'start_date', 'end_date', 'farm_latitude', 'farm_longitude', 'farm_address',
-            'status', 'total_cost', 'delivery_option', 'notes', 'created_at', 'quote_id', 'quote_expires_at',
-            'escrow_status', 'payment_status', 'razorpay_order_id', 'razorpay_payment_id', 'paid_at', 'equipment_returned_at', 'requires_return_confirmation', 'micro_rental_shared', 'insurance_opt_in',
+            'status', 'total_cost', 'work_started_at', 'work_completed_at', 'work_duration_seconds', 'delivery_option', 'notes', 'created_at', 'quote_id', 'quote_expires_at',
+            'escrow_status', 'payment_status', 'razorpay_order_id', 'razorpay_payment_id', 'paid_at', 'equipment_returned_at', 'requires_return_confirmation', 'payment_before_approval', 'payment_hold_expires_at', 'booking_submitted_at', 'owner_approval_deadline', 'service_verified_at', 'micro_rental_shared', 'insurance_opt_in',
             'insurance_claim_status', 'requires_operator', 'selected_operator_profile', 'operator_assigned',
             'operator_assigned_name', 'latest_assignment', 'status_events', 'actions',
             'before_rental_image', 'after_rental_image',
             'damage_severity', 'damage_dispute_report', 'blockchain_contract_hash',
             'blockchain_ipfs_hash', 'carbon_saved_kg'
         )
-        read_only_fields = ('farmer', 'total_cost', 'selected_operator_profile', 'equipment_returned_at', 'requires_return_confirmation')
+        read_only_fields = ('farmer', 'total_cost', 'selected_operator_profile', 'equipment_returned_at', 'requires_return_confirmation', 'work_started_at', 'work_completed_at', 'payment_before_approval', 'payment_hold_expires_at', 'booking_submitted_at', 'owner_approval_deadline', 'service_verified_at')
+
+    def get_work_duration_seconds(self, obj):
+        if not obj.work_started_at or not obj.work_completed_at:
+            return None
+        return max(0, int((obj.work_completed_at - obj.work_started_at).total_seconds()))
 
     def get_status_events(self, obj):
         user = getattr(self.context.get('request'), 'user', None)
