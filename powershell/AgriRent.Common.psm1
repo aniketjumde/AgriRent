@@ -150,21 +150,35 @@ function Resolve-AgriRentExecutable {
         [string]$NameOrPath
     )
 
-    $candidate = [System.Environment]::ExpandEnvironmentVariables($NameOrPath.Trim().Trim('"'))
+    $candidate = $NameOrPath.Trim()
+    if ($candidate.Length -ge 2) {
+        $first = $candidate[0]
+        $last = $candidate[$candidate.Length - 1]
+        if (($first -eq '"' -and $last -eq '"') -or ($first -eq "'" -and $last -eq "'")) {
+            $candidate = $candidate.Substring(1, $candidate.Length - 2).Trim()
+        }
+    }
+    $candidate = [System.Environment]::ExpandEnvironmentVariables($candidate)
     if (-not $candidate) {
         return $null
     }
 
-    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-        return [System.IO.Path]::GetFullPath((Resolve-Path -LiteralPath $candidate).Path)
+    try {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            $resolvedPath = (Resolve-Path -LiteralPath $candidate -ErrorAction Stop).Path
+            return [System.IO.Path]::GetFullPath($resolvedPath)
+        }
     }
+    catch { }
 
     $command = Get-Command -Name $candidate -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($command) {
+        if ($command.Path) {
+            return [System.IO.Path]::GetFullPath($command.Path)
+        }
         if ($command.Source) {
             return [System.IO.Path]::GetFullPath($command.Source)
         }
-        return [System.IO.Path]::GetFullPath($command.Path)
     }
     return $null
 }
