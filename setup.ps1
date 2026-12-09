@@ -25,23 +25,33 @@ function Get-PythonVersionInfo {
     )
 
     try {
-        $arguments = @($PrefixArguments) + @('-c', 'import sys; print("%s.%s.%s" % sys.version_info[:3])')
+        $probeScript = 'import json, sys; version = sys.version_info; print(json.dumps({"major": version.major, "minor": version.minor, "micro": version.micro}))'
+        $arguments = @($PrefixArguments) + @('-c', $probeScript)
         $output = & $Executable @arguments 2>$null
         $exitCode = $LASTEXITCODE
         if ($exitCode -ne 0) {
             return $null
         }
-        $versionText = ($output | Select-Object -Last 1).ToString().Trim()
-        if ($versionText -notmatch '^(\d+)\.(\d+)\.(\d+)$') {
+
+        $versionLine = $output | Select-Object -Last 1
+        if ($null -eq $versionLine -or -not $versionLine.ToString().Trim()) {
             return $null
         }
+        $versionParts = $versionLine.ToString().Trim() | ConvertFrom-Json -ErrorAction Stop
+        $major = [int]$versionParts.major
+        $minor = [int]$versionParts.minor
+        $patch = [int]$versionParts.micro
+        if ($major -lt 0 -or $minor -lt 0 -or $patch -lt 0) {
+            return $null
+        }
+
         return [pscustomobject]@{
             Executable = $Executable
             PrefixArguments = @($PrefixArguments)
-            Major = [int]$Matches[1]
-            Minor = [int]$Matches[2]
-            Patch = [int]$Matches[3]
-            Text = $versionText
+            Major = $major
+            Minor = $minor
+            Patch = $patch
+            Text = ('{0}.{1}.{2}' -f $major, $minor, $patch)
         }
     }
     catch {
@@ -51,7 +61,7 @@ function Get-PythonVersionInfo {
 
 function Test-SupportedPython {
     param([object]$PythonInfo)
-    return ($null -ne $PythonInfo -and $PythonInfo.Major -eq 3 -and $PythonInfo.Minor -ge 10 -and $PythonInfo.Minor -le 12)
+    return ($null -ne $PythonInfo -and $PythonInfo.Major -eq 3 -and $PythonInfo.Minor -in @(10, 11, 12))
 }
 
 function Get-SystemPython {
@@ -64,8 +74,11 @@ function Get-SystemPython {
             throw 'AGRIRENT_PYTHON is set, but the configured Python executable could not be found.'
         }
         $info = Get-PythonVersionInfo -Executable $explicitPath
+        if ($null -eq $info) {
+            throw 'AGRIRENT_PYTHON resolved to an executable, but its sys.version_info probe returned no valid version data. Ensure it points to python.exe.'
+        }
         if (-not (Test-SupportedPython $info)) {
-            throw 'AGRIRENT_PYTHON must point to Python 3.10, 3.11, or 3.12.'
+            throw "AGRIRENT_PYTHON resolved to Python $($info.Text); Python 3.10, 3.11, or 3.12 is required."
         }
         return $info
     }
