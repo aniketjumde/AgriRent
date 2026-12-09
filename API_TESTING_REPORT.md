@@ -27,3 +27,33 @@ No production database or live payments were used. Django tests ran against an i
 ## Reproducing the collection
 
 Import `AgriRent.postman_collection.json` and use disposable Farmer and Operator accounts, an approved equipment listing and a local test database. Set `base_url`, tokens, equipment ID and farm location/address. Review the quote before the create request. The collection creates a booking and changes operator availability. Never point it at production for testing.
+
+## Operator / booking lifecycle consistency review
+
+### Findings and safeguards
+
+The operator dashboard previously classified jobs solely from assignment status, so an active assignment on a terminal booking could appear as actionable. The job transition correctly rejected a backward booking transition, but the contradictory historical records remained. A direct Admin booking transition also bypassed the completed-assignment evidence check. The exact writer that produced the existing mismatch cannot be determined from the available records.
+
+The dashboard now excludes terminal bookings from active, upcoming and new-request buckets and exposes contradictory assignments in Job History as **Needs reconciliation**, retaining their actual statuses. Booking and job status/location APIs reject attempts to advance a terminal mismatch. Active operator assignments block direct booking completion, including for Admin; operator milestones synchronize booking status in the same transaction. Owner controls no longer offer direct completion for operator-required work. Booking-first locks were added to acceptance, rejection, expiration, milestone and location paths to align with booking updates; PostgreSQL concurrency was not tested.
+
+Read-only SQL audit of the repository's `backend/db.sqlite3` snapshot found: booking 42 **Completed**, job 4 **REQUESTED** (not ACCEPTED in this snapshot); booking 43 **Completed**, job 6 **ACCEPTED**. The history records show a request for job 4 and request/acceptance for job 6, with no operator completion event. These results describe this local snapshot, not an active deployment; no database was modified. They do not establish whether either operator actually performed work, and no completion or cancellation was inferred.
+
+### Reconciliation procedure
+
+Back up the correct database and review the output, history, payment and real-world evidence before making any change:
+
+```bash
+cd backend
+python manage.py audit_operator_assignments                  # read-only dry run
+python manage.py audit_operator_assignments --apply-cancelled # only Cancelled/Rejected booking mismatches
+# Only if a reviewer establishes the assignment was not performed:
+python manage.py audit_operator_assignments --resolve-completed-as-cancelled <assignment_id> --reason 'review evidence here'
+```
+
+The opt-in commands lock and recheck records, preserve old status notes, write `JobStatusHistory`, and do not change booking status or invent an operator completion. `--apply-cancelled` does not touch Completed/Closed mismatches. The explicit reviewed resolution is irreversible without a separate reviewed correction and must not be used merely to clear the dashboard. Completed/Closed mismatches without adequate evidence require manual investigation. Test the command on a copy before any deployment use.
+
+### Verification
+
+- `AGRIRENT_TEST_MODE=1 ../.venv/bin/python manage.py test api --noinput`: **87 passed** on isolated in-memory SQLite after the final tracking guard; the focused `api.test_lifecycle_consistency` suite also passed all **5 tests**. Includes dashboard review classification, terminal status/location rejection, Admin premature completion guard, cancellation synchronization, dry-run, audited reconciliation and idempotence. Existing fixture naive-datetime warnings remain.
+- Existing operator API lifecycle tests exercise owner approval, automatic dispatch, acceptance, pickup, delivery and completion using a fabricated captured-payment *test fixture*, not a live provider. Cancellation and mocked payment verification are separately covered. The system has no dedicated equipment-return confirmation workflow, so a real return cannot be verified from `Completed`/`Closed`.
+- Django system and migration checks passed; frontend production build passed with a large-chunk warning. Browser E2E was attempted but Chromium could not start because `libnspr4.so` is missing. No rendered workflow, actual GPS, live Razorpay operation, PostgreSQL concurrency, deployed environment, or production database was tested. Existing lint failures remain outside this focused change.

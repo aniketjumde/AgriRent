@@ -385,7 +385,8 @@ export default function OperatorDashboard() {
 
   // Filter history jobs
   const filteredHistory = historyJobs.filter(job => {
-    if (historyFilter !== 'ALL' && job.status !== historyFilter) return false;
+    if (historyFilter === 'REVIEW' && !job.needs_reconciliation) return false;
+    if (!['ALL', 'REVIEW'].includes(historyFilter) && (job.needs_reconciliation || job.status !== historyFilter)) return false;
     if (historySearch) {
       const q = historySearch.toLowerCase();
       return (
@@ -1282,7 +1283,7 @@ export default function OperatorDashboard() {
                     <History className="w-5 h-5 text-emerald-600" />
                     Job History & Inspection Records
                   </h3>
-                  <p className="text-xs text-slate-500">Review past completed, rejected, and cancelled operations.</p>
+                  <p className="text-xs text-slate-500">Review past jobs and any terminal booking with an assignment that needs reconciliation.</p>
                 </div>
 
                 {/* Filter and Search Bar */}
@@ -1304,6 +1305,7 @@ export default function OperatorDashboard() {
                     className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold focus:outline-none"
                   >
                     <option value="ALL">All Statuses</option>
+                    <option value="REVIEW">Needs reconciliation</option>
                     <option value="COMPLETED">Completed</option>
                     <option value="REJECTED">Declined</option>
                     <option value="CANCELLED">Cancelled</option>
@@ -1321,7 +1323,7 @@ export default function OperatorDashboard() {
                         <div className="flex items-center gap-2">
                           <strong className="text-slate-800 dark:text-white font-black">{job.machine_title}</strong>
                           <span className={`px-2 py-0.5 rounded text-[9px] font-extrabold uppercase border ${STATUS_LABELS[job.status]?.color}`}>
-                            {STATUS_LABELS[job.status]?.label}
+                            {job.needs_reconciliation ? `Needs review: ${job.status} / booking ${job.booking_status}` : STATUS_LABELS[job.status]?.label}
                           </span>
                         </div>
                         <p className="text-slate-500 dark:text-slate-400 mt-1">
