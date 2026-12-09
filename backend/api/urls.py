@@ -1,3 +1,4 @@
+from .prepaid_views import verify_service
 from .return_views import confirm_equipment_return
 from .geocoding_views import geocode_view
 from .health_views import health_check_view
@@ -79,6 +80,7 @@ urlpatterns = [
     # Bookings & Real-time Chat
     path('bookings/', BookingListCreateView.as_view(), name='bookings-list-create'),
     path('bookings/batch/', BookingBatchCreateView.as_view(), name='bookings-batch-create'),
+    path('bookings/<int:pk>/verify-service/', verify_service, name='booking-verify-service'),
     path('bookings/<int:pk>/confirm-return/', confirm_equipment_return, name='booking-confirm-return'),
     path('bookings/<int:pk>/status/', update_booking_status_view, name='booking-status-update'),
     path('bookings/<int:pk>/messages/', booking_chat_view, name='booking-chat'),

@@ -545,7 +545,7 @@ class BookingListCreateView(APIView):
 
     def get(self, request):
         if request.user.role == 'Owner':
-            bookings = Booking.objects.filter(equipment__owner=request.user)
+            bookings = Booking.objects.filter(equipment__owner=request.user).filter(Q(payment_before_approval=False) | Q(booking_submitted_at__isnull=False))
         elif request.user.role == 'Admin':
             bookings = Booking.objects.all()
         elif request.user.role == 'Operator':
@@ -657,6 +657,8 @@ def booking_chat_view(request, pk):
         return Response({"error": "Booking not found."}, status=status.HTTP_404_NOT_FOUND)
         
     # Check participation: Farmer, Equipment Owner, Assigned Operator, or Admin
+    if request.user.role == 'Owner' and booking.payment_before_approval and not booking.booking_submitted_at:
+        return Response({'error': 'Booking request is not submitted yet.'}, status=status.HTTP_403_FORBIDDEN)
     is_operator = (booking.operator_assigned == request.user)
     if (booking.farmer != request.user and 
         booking.equipment.owner != request.user and 
@@ -908,6 +910,8 @@ def owner_dashboard_analytics(request):
         return Response({"error": "Only Owners or Admins can access Owner dashboard analytics."}, status=status.HTTP_403_FORBIDDEN)
     listings = Equipment.objects.filter(owner=request.user) if request.user.role == 'Owner' else Equipment.objects.all()
     bookings = Booking.objects.filter(equipment__owner=request.user) if request.user.role == 'Owner' else Booking.objects.all()
+    if request.user.role == 'Owner':
+        bookings = bookings.filter(Q(payment_before_approval=False) | Q(booking_submitted_at__isnull=False))
     payment_queryset = PaymentTransaction.objects.filter(booking__equipment__owner=request.user) if request.user.role == 'Owner' else PaymentTransaction.objects.all()
     captured_volume, refund_pending_amount = _verified_payment_volume(payment_queryset)
 

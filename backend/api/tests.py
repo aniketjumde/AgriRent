@@ -102,6 +102,8 @@ class OperatorModuleTests(TestCase):
             end=timezone.now() + timezone.timedelta(days=2),
         )
         booking_id = response.data['id']
+        # Historical FULL-payment test fixture: preserve legacy pre-approval flow.
+        Booking.objects.filter(pk=booking_id).update(payment_before_approval=False)
         self.client.force_authenticate(user=self.owner)
         approved = self.client.patch(
             f'/api/bookings/{booking_id}/status/', {'status': 'Approved'}, format='json'
@@ -189,6 +191,13 @@ class OperatorModuleTests(TestCase):
         booking = Booking.objects.get(id=booking_id)
         self.assertTrue(booking.requires_operator)
 
+        # Isolated test fixture for an already verified FULL provider capture.
+        from api.payment_views import _record_capture
+        fixture_payment = PaymentTransaction.objects.create(booking=booking, farmer=self.farmer,
+            razorpay_order_id='order_operator_fixture', amount=booking.total_cost, status='Pending')
+        _record_capture(fixture_payment, booking, 'pay_operator_fixture')
+        booking.refresh_from_db()
+
         # 2. Owner approves booking -> triggers automatic operator dispatch
         self.client.force_authenticate(user=self.owner)
         approve_res = self.client.patch(f'/api/bookings/{booking_id}/status/', {'status': 'Approved'}, format='json')
@@ -244,15 +253,7 @@ class OperatorModuleTests(TestCase):
         step5 = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status': 'ARRIVED_AT_FARM'})
         self.assertEqual(step5.status_code, status.HTTP_200_OK)
 
-        # A provider-verified capture is required before an Operator can start service.
-        PaymentTransaction.objects.create(
-            booking=booking,
-            farmer=self.farmer,
-            razorpay_order_id=f'order_test_workflow_{booking.id}',
-            razorpay_payment_id=f'pay_test_workflow_{booking.id}',
-            amount=booking.total_cost,
-            status='Captured',
-        )
+        # Fixture capture above represents prior provider verification.
         booking.payment_status = 'Captured'
         booking.razorpay_order_id = f'order_test_workflow_{booking.id}'
         booking.razorpay_payment_id = f'pay_test_workflow_{booking.id}'
@@ -273,6 +274,9 @@ class OperatorModuleTests(TestCase):
         self.assertEqual(step7.status_code, status.HTTP_200_OK)
         booking.refresh_from_db()
         self.assertEqual(booking.status, 'Completed')
+        assignment.refresh_from_db()
+        self.assertEqual(booking.work_started_at, assignment.work_started_at)
+        self.assertEqual(booking.work_completed_at, assignment.completed_at)
         self.assertEqual(booking.escrow_status, 'N/A')
         self.assertTrue(booking.equipment.is_available)
 
@@ -321,6 +325,11 @@ class OperatorModuleTests(TestCase):
         b_id = b_res.data['id']
 
         self.client.force_authenticate(user=self.owner)
+        from api.payment_views import _record_capture
+        booking = Booking.objects.get(pk=b_id)
+        fixture_payment = PaymentTransaction.objects.create(booking=booking, farmer=self.farmer,
+            razorpay_order_id='order_request_fixture', amount=booking.total_cost, status='Pending')
+        _record_capture(fixture_payment, booking, 'pay_request_fixture')
         approved = self.client.patch(f'/api/bookings/{b_id}/status/', {'status': 'Approved'}, format='json')
         self.assertEqual(approved.status_code, status.HTTP_200_OK, approved.data)
         assignment = OperatorJobAssignment.objects.get(booking_id=b_id, status='REQUESTED')

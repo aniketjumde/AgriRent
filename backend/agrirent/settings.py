@@ -265,3 +265,7 @@ RAZORPAY_WEBHOOK_SECRET = os.environ.get('RAZORPAY_WEBHOOK_SECRET', '').strip()
 # their own compliant service; all app instances must share the same database gate.
 GEOCODING_BASE_URL = os.environ.get('GEOCODING_BASE_URL', 'https://nominatim.openstreetmap.org').strip()
 GEOCODING_USER_AGENT = os.environ.get('GEOCODING_USER_AGENT', 'AgriRent/1.0 (https://github.com/aniketjumde/AgriRent)').strip()
+
+# Reservation and owner-response timeouts for new prepaid bookings.
+BOOKING_PAYMENT_HOLD_MINUTES = int(os.environ.get('BOOKING_PAYMENT_HOLD_MINUTES', '15'))
+BOOKING_APPROVAL_TIMEOUT_HOURS = int(os.environ.get('BOOKING_APPROVAL_TIMEOUT_HOURS', '24'))

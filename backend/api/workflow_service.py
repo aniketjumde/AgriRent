@@ -112,18 +112,37 @@ def transition_booking_status(booking, new_status, actor_user, reason=''):
             raise BookingTransitionError('Active operator assignments must progress through the operator workflow before this booking transition.')
         if new_status in {'Approved', 'Rejected'} and not (owner or admin):
             raise PermissionDenied('Only the equipment owner or Admin can approve/reject bookings.')
+        if new_status in {'Approved', 'Rejected'} and locked.payment_before_approval:
+            if not locked.booking_submitted_at or not _has_verified_capture(locked):
+                raise BookingTransitionError('The booking must be paid before owner review.')
+            if not locked.owner_approval_deadline or locked.owner_approval_deadline <= timezone.now():
+                raise BookingTransitionError('The owner approval deadline has expired; cancellation and refund are required.')
         if new_status == 'Cancelled':
             if not (farmer or owner or admin):
                 raise PermissionDenied('Only the Farmer, equipment Owner, or Admin can cancel this booking.')
             if locked.status in {'In Progress', 'Completed', 'Closed'}:
                 raise BookingTransitionError('A booking cannot be cancelled after field service has started.')
+            if locked.status in {'In Transit', 'Arrived'} and not locked.equipment_returned_at:
+                raise BookingTransitionError('The machine has left pickup; arrange a safe return before cancelling.')
+            if not locked.equipment_returned_at and locked.operator_assignments.filter(status__in=ACTIVE_ASSIGNMENT_STATUSES, owner_handover_confirmed_at__isnull=False).exists():
+                raise BookingTransitionError('Handover has been confirmed; arrange a safe return before cancelling.')
         elif new_status == 'Awaiting Dispatch':
             raise PermissionDenied('Awaiting Dispatch is set by the dispatch workflow, not by a direct status request.')
         elif new_status in {'In Transit', 'Arrived'}:
+            if locked.equipment_returned_at:
+                raise BookingTransitionError('The machinery has already been returned; cancel this booking instead.')
             if locked.requires_operator:
                 raise PermissionDenied('Operator-assisted delivery milestones must be updated through the assigned Operator job.')
             if not (owner or admin):
                 raise PermissionDenied('Only the equipment Owner or Admin can update equipment-only delivery status.')
+            if new_status == 'In Transit':
+                from .booking_eligibility import travel_reason
+                reason = travel_reason(locked)
+                if reason:
+                    raise BookingTransitionError(reason)
+                from .reservation_rules import outstanding_machinery
+                if outstanding_machinery(locked.equipment).exclude(pk=locked.pk).exists():
+                    raise BookingTransitionError('Another booking has not yet returned this machine.')
         elif new_status == 'In Progress':
             if locked.requires_operator:
                 if not (operator or admin):
@@ -149,6 +168,8 @@ def transition_booking_status(booking, new_status, actor_user, reason=''):
         elif new_status == 'Closed':
             if not (farmer or owner or admin):
                 raise PermissionDenied('Only the Farmer, equipment Owner, or Admin can close a completed booking.')
+            if locked.payment_before_approval and not locked.service_verified_at:
+                raise BookingTransitionError('The farmer must verify service before closing.')
             if locked.requires_return_confirmation and not locked.equipment_returned_at:
                 raise BookingTransitionError('Equipment return must be confirmed by the owner before closing.')
             if locked.requires_return_confirmation and not _has_verified_capture(locked):
@@ -170,8 +191,12 @@ def transition_booking_status(booking, new_status, actor_user, reason=''):
             audit += f" | Reason: {str(reason)[:500]}"
         locked.notes = ((locked.notes or '') + audit)[-12000:]
         locked.status = new_status
+        if new_status == 'In Progress':
+            locked.work_started_at = now
+        elif new_status == 'Completed':
+            locked.work_completed_at = now
         locked.escrow_status = resolve_booking_escrow_status(locked, completed=new_status in {'Completed', 'Closed'})
-        locked.save(update_fields=['status', 'notes', 'escrow_status'])
+        locked.save(update_fields=['status', 'notes', 'escrow_status', 'work_started_at', 'work_completed_at'])
         record_booking_status_event(locked, current_status, new_status, actor_user)
 
         if new_status in {'Rejected', 'Cancelled'}:
@@ -237,10 +262,14 @@ def sync_booking_status_from_assignment(assignment, target_status, actor_user):
         raise BookingTransitionError('A verified captured payment is required before service can complete.')
     old_status = booking.status
     booking.status = next_status
+    if next_status == 'In Progress':
+        booking.work_started_at = assignment.work_started_at
+    elif next_status == 'Completed':
+        booking.work_completed_at = assignment.completed_at
     booking.escrow_status = resolve_booking_escrow_status(booking, completed=next_status in {'Completed', 'Closed'})
     audit = f" [Status Transition] {old_status} -> {next_status} at {timezone.now().isoformat()} by {actor_user.username} ({actor_user.role})"
     booking.notes = ((booking.notes or '') + audit)[-12000:]
-    booking.save(update_fields=['status', 'escrow_status', 'notes'])
+    booking.save(update_fields=['status', 'escrow_status', 'notes', 'work_started_at', 'work_completed_at'])
     record_booking_status_event(booking, old_status, next_status, actor_user)
     notify_parties(booking, next_status, actor_user)
     return booking

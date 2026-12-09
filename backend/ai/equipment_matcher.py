@@ -4,6 +4,7 @@ from django.utils import timezone
 from django.db.models import Q
 from api.models import Equipment, Booking, OperatorProfile, OperatorJobAssignment
 from .job_matcher import haversine_distance
+from api.reservation_rules import conflicting_reservations
 
 # Agricultural task suitability matrix (Category -> supported tasks & score multiplier)
 TASK_CATEGORY_MATRIX = {
@@ -38,12 +39,7 @@ def check_equipment_schedule_availability(equipment, start_dt, end_dt):
     if not equipment.is_available:
         return False, "Equipment is marked unavailable or undergoing maintenance.", []
 
-    overlapping = Booking.objects.filter(
-        equipment=equipment,
-        status__in=['Pending', 'Approved', 'Awaiting Dispatch', 'In Transit', 'Arrived', 'In Progress'],
-        start_date__lt=end_dt,
-        end_date__gt=start_dt
-    ).select_related('farmer')
+    overlapping = conflicting_reservations(equipment, start_dt, end_dt).select_related('farmer')
 
     if overlapping.exists():
         records = [

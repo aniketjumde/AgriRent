@@ -62,6 +62,11 @@ class FarmGeocodingTests(TestCase):
         record = Booking.objects.get(pk=booking.data['id'])
         self.assertEqual(float(record.farm_latitude), 18.6)
         self.assertEqual(record.farm_address, 'Field Road, Test Village')
+        from api.models import PaymentTransaction
+        from api.payment_views import _record_capture
+        payment = PaymentTransaction.objects.create(booking=record, farmer=self.farmer,
+            razorpay_order_id='order_geo_fixture', amount=record.total_cost, status='Pending')
+        _record_capture(payment, record, 'pay_geo_fixture')
         self.client.force_authenticate(self.owner)
         approved = self.client.patch(f'/api/bookings/{record.id}/status/', {'status':'Approved'}, format='json')
         self.assertEqual(approved.status_code, 200, approved.data)
