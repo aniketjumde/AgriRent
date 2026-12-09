@@ -7,7 +7,7 @@ ACCEPTED_STATES = {'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'MAC
 
 
 def verified_capture(booking):
-    return PaymentTransaction.objects.filter(booking=booking, status='Captured').exclude(error_code='DUPLICATE_CAPTURE').exists()
+    return PaymentTransaction.objects.filter(booking=booking, status='Captured', purpose='FULL').exclude(error_code='DUPLICATE_CAPTURE').exists()
 
 
 def payment_reason(booking):
@@ -51,5 +51,7 @@ def booking_actions(booking, user):
         'pay': {'allowed': bool((farmer or admin) and not pay_error), 'reason': pay_error or ('' if farmer or admin else 'Only the booking Farmer can pay.')},
         'start': {'allowed': bool(can_start_actor and not start_error), 'reason': start_error or ('' if can_start_actor else 'You cannot start this booking.')},
         'request_operator': {'allowed': can_dispatch},
+        'confirm_return': {'allowed': bool(owner and booking.status in {'Completed', 'Closed'} and not booking.equipment_returned_at)},
+        'close': {'allowed': bool((farmer or owner or admin) and booking.status == 'Completed' and (not booking.requires_return_confirmation or (booking.equipment_returned_at and verified_capture(booking))))},
         'payment_verified': verified_capture(booking),
     }

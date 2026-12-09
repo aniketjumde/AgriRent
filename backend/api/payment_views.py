@@ -233,6 +233,8 @@ def _notify_payment_captured(booking, payment_id):
 
 def _record_capture(payment, booking, payment_id, signature=None):
     """Persist one provider-confirmed capture idempotently; preserve duplicate captures for review."""
+    if payment.purpose != 'FULL':
+        raise ValueError('Installment captures require the hybrid reconciliation workflow, which is not yet enabled.')
     existing_capture = PaymentTransaction.objects.filter(
         booking=booking,
         razorpay_payment_id=payment_id,
@@ -311,6 +313,8 @@ def _record_capture(payment, booking, payment_id, signature=None):
 
 
 def _record_authorization(payment, booking, payment_id, signature=None):
+    if payment.purpose != 'FULL':
+        raise ValueError('Installment authorizations require the hybrid reconciliation workflow, which is not yet enabled.')
     existing_authorization = PaymentTransaction.objects.filter(
         booking=booking,
         razorpay_payment_id=payment_id,

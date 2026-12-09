@@ -63,3 +63,23 @@ The opt-in commands lock and recheck records, preserve old status notes, write `
 - `AGRIRENT_TEST_MODE=1 ../.venv/bin/python manage.py test api --noinput`: 91 tests passed on an isolated SQLite test database after updating lifecycle fixture dates to exercise the booked start window. The equipment-only test also checks that early start is rejected. Captured transactions in lifecycle tests are database fixtures, not actual provider payments.
 - `manage.py check`, frontend `npm run build`, and `git diff --check`: passed; the frontend build still warns about a large bundle. Earlier project-wide lint reported 145 errors and 17 warnings.
 - No live or Razorpay test-mode payment, full browser workflow, cross-dashboard same-ID verification, or PostgreSQL concurrency test was performed. Existing browser launch failed on missing NSS/NSPR libraries. No production data was changed.
+
+## Hybrid workflow preparation — actual results
+
+- `AGRIRENT_TEST_MODE=1 ../.venv/bin/python manage.py test api --noinput`: 95 tests passed on an isolated SQLite test database. Four new tests exercise nearest dispatch despite a stored preference, exclusion of an overlapping operator, absent pickup coordinates, and duration derived from assignment timestamps. These are not hybrid-payment tests. Existing tests emit naive-datetime warnings.
+- Assignment serialization now exposes `work_duration_seconds`; no new payment or hybrid-workflow endpoints were added.
+- The requested advance/balance workflow, role-based handover, independent return, extension approvals and invoice generation are **not implemented**. Existing full pre-service payment and transition behavior remains in force.
+- No real/test-mode Razorpay payments, complete browser journeys, or PostgreSQL concurrency tests were run. Razorpay provider tests in the existing suite use simulated provider responses and do not establish real gateway behavior. Prior Chromium attempts failed on missing NSS/NSPR system libraries. No production data or live payments were touched.
+
+## Hybrid continuation — actual results
+
+- 97 API tests passed on SQLite after all three additive migrations; 32 targeted matching, operator, handover, tracking, and audit tests also passed. These tests use isolated databases and fixture/simulated gateway responses, not real Razorpay transactions. Django check, migration consistency, frontend build and diff whitespace check passed; build warns about bundle size.
+- Handover tests exercise rejection of premature collection, farmer denial, owner confirmation and idempotent retry, followed by operator collection. Structured booking audit and redispatch despite an old operator preference have targeted tests.
+- PostgreSQL concurrency tests were not run: no PostgreSQL binaries or database connection were configured, and test mode currently forces SQLite. Browser journeys were not run; no Chromium executable was available and earlier Chromium attempts failed on missing NSS/NSPR libraries. Razorpay test credentials and webhook secret were not configured; no actual test or live payments were run. No production data was modified.
+- Hybrid advance and balance transactions, multi-capture webhook/refund handling, invoice generation, approved extensions, independent return and closure remain unimplemented. Existing tests passing do not validate the requested hybrid payment lifecycle.
+
+## Payment model / return continuation — actual results
+
+- `AGRIRENT_TEST_MODE=1 ../.venv/bin/python manage.py test api --noinput`: 101 tests passed using isolated SQLite. Return tests check owner authorization, early-return rejection, independent unpaid return, idempotence and notifications. A lifecycle test confirms new quote-created bookings cannot close before return. A test checks that an `ADVANCE` fixture cannot satisfy legacy full-capture eligibility or be processed by the legacy capture function; historical full-purpose serialization is also checked. These are not complete hybrid payment tests.
+- Django system check, migration consistency check and `git diff --check` passed; frontend production build passed with the existing bundle-size warning. PostgreSQL concurrency, complete browser journeys, and real Razorpay test payments were not executed: PostgreSQL/Chromium binaries and Razorpay test credentials were not available. Mocked provider coverage elsewhere in the suite covers the existing FULL flow only.
+- Migrations 0022 and 0023 were created and applied only in the isolated test database. No production data or live payments were touched. Advance/balance processing and the final invoice remain unimplemented, so the requested complete lifecycle has not been tested.

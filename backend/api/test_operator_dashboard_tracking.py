@@ -94,6 +94,16 @@ class OperatorDashboardTrackingTests(TestCase):
     def test_transition_retargets_eta_and_synchronizes_booking(self):
         job = self.job('ARRIVED_AT_PICKUP', timezone.now() + timedelta(days=2),
             current_operator_lat=18.52, current_operator_lng=73.85, estimated_arrival_minutes=2)
+        self.client.force_authenticate(self.farmer)
+        denied = self.client.post(f'/api/operator/jobs/{job.id}/confirm-handover/')
+        self.assertEqual(denied.status_code, 403)
+        self.client.force_authenticate(self.owner)
+        handover = self.client.post(f'/api/operator/jobs/{job.id}/confirm-handover/')
+        self.assertEqual(handover.status_code, 200, handover.data)
+        timestamp = handover.data['owner_handover_confirmed_at']
+        audit = job.status_history.get(note='Owner confirmed machinery handover.')
+        self.assertEqual((audit.actor_id, audit.actor_role), (self.owner.id, 'Owner'))
+        self.assertEqual(self.client.post(f'/api/operator/jobs/{job.id}/confirm-handover/').data['owner_handover_confirmed_at'], timestamp)
         self.client.force_authenticate(self.operator)
         response = self.client.patch(f'/api/operator/jobs/{job.id}/status/', {'status': 'MACHINE_COLLECTED'}, format='json')
         self.assertEqual(response.status_code, 200, response.data)

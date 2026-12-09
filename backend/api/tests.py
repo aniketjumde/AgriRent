@@ -229,6 +229,12 @@ class OperatorModuleTests(TestCase):
         # Step 2 -> ARRIVED_AT_PICKUP & MACHINE_COLLECTED
         step2 = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status': 'ARRIVED_AT_PICKUP'})
         self.assertEqual(step2.status_code, status.HTTP_200_OK)
+        blocked = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status': 'MACHINE_COLLECTED'})
+        self.assertEqual(blocked.status_code, status.HTTP_409_CONFLICT)
+        self.client.force_authenticate(user=self.owner)
+        handover = self.client.post(f'/api/operator/jobs/{assignment.id}/confirm-handover/')
+        self.assertEqual(handover.status_code, status.HTTP_200_OK, handover.data)
+        self.client.force_authenticate(user=self.operator_user)
         step3 = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status': 'MACHINE_COLLECTED'})
         self.assertEqual(step3.status_code, status.HTTP_200_OK)
 

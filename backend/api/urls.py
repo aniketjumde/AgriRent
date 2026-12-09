@@ -1,3 +1,4 @@
+from .return_views import confirm_equipment_return
 from .geocoding_views import geocode_view
 from .health_views import health_check_view
 from .upload_views import upload_equipment_image_view
@@ -25,7 +26,7 @@ from .payment_views import (
 from .operator_views import (
     OperatorProfileView, update_operator_availability_view, admin_operator_verifications_view,
     find_matching_operators_view, operator_dashboard_jobs_view,
-    operator_accept_job_view, operator_reject_job_view,
+    operator_accept_job_view, operator_reject_job_view, confirm_handover_view,
     update_job_status_transition_view, update_operator_location_view, get_job_tracking_data_view,
     list_nearby_online_operators_view, owner_request_operator_view
 )
@@ -78,6 +79,7 @@ urlpatterns = [
     # Bookings & Real-time Chat
     path('bookings/', BookingListCreateView.as_view(), name='bookings-list-create'),
     path('bookings/batch/', BookingBatchCreateView.as_view(), name='bookings-batch-create'),
+    path('bookings/<int:pk>/confirm-return/', confirm_equipment_return, name='booking-confirm-return'),
     path('bookings/<int:pk>/status/', update_booking_status_view, name='booking-status-update'),
     path('bookings/<int:pk>/messages/', booking_chat_view, name='booking-chat'),
     path('bookings/<int:pk>/damage/', booking_damage_detection_view, name='booking-damage-detection'),
@@ -90,6 +92,7 @@ urlpatterns = [
     path('operator/dashboard/', operator_dashboard_jobs_view, name='operator-dashboard'),
     path('operator/jobs/<int:pk>/accept/', operator_accept_job_view, name='operator-accept-job'),
     path('operator/jobs/<int:pk>/reject/', operator_reject_job_view, name='operator-reject-job'),
+    path('operator/jobs/<int:pk>/confirm-handover/', confirm_handover_view, name='operator-confirm-handover'),
     path('operator/jobs/<int:pk>/status/', update_job_status_transition_view, name='operator-job-status'),
     path('operator/jobs/<int:pk>/location/', update_operator_location_view, name='operator-location-update'),
     path('operator/jobs/<int:pk>/tracking/', get_job_tracking_data_view, name='operator-job-tracking'),

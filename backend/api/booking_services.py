@@ -343,6 +343,7 @@ def _create_booking_for_quote(user, request_data, quote, equipment):
         status='Pending',
         escrow_status='N/A',
         payment_status='Pending',
+        requires_return_confirmation=True,
         micro_rental_shared=quote_payload['micro_rental_shared'],
         insurance_opt_in=quote_payload['insurance_opt_in'],
         insurance_claim_status='N/A' if not quote_payload['insurance_opt_in'] else 'Pending Policy Confirmation',

@@ -2348,7 +2348,10 @@ export default function FarmerDashboard() {
                             Cancel Rent
                           </button>
                         )}
-                        {b.status === 'Completed' && (
+                        {b.status === 'Completed' && b.requires_return_confirmation && !b.equipment_returned_at && (
+                          <span className="text-amber-600 text-[10px] font-bold">Awaiting owner return confirmation</span>
+                        )}
+                        {b.actions?.close?.allowed && (
                           <button
                             onClick={() => handleCloseBooking(b.id)}
                             className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-bold shadow-xs"

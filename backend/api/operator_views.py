@@ -249,7 +249,7 @@ def _operator_is_eligible(profile, booking):
 
 
 def dispatch_booking_to_matching_operators(booking, *, selected_operator_id=None):
-    """Atomically reserve a date-specific operator offer using the Farmer's choice or ranking."""
+    """Atomically reserve the nearest eligible operator, unless explicitly overridden."""
     with transaction.atomic():
         locked_booking = Booking.objects.select_for_update(of=('self',)).select_related(
             'equipment', 'equipment__owner', 'farmer', 'selected_operator_profile', 'quote_snapshot',
@@ -262,7 +262,7 @@ def dispatch_booking_to_matching_operators(booking, *, selected_operator_id=None
         if existing:
             return existing
 
-        selected_id = selected_operator_id or locked_booking.selected_operator_profile_id
+        selected_id = selected_operator_id
         already_tried = set(locked_booking.operator_assignments.values_list('operator_id', flat=True))
         ranked = rank_matching_operators_for_booking(
             locked_booking,
@@ -318,7 +318,7 @@ def dispatch_booking_to_matching_operators(booking, *, selected_operator_id=None
             JobStatusHistory.objects.create(
                 assignment=assignment,
                 from_status='',
-                to_status='REQUESTED',
+                to_status='REQUESTED', actor_role='System',
                 operator_lat=profile.current_latitude,
                 operator_lng=profile.current_longitude,
                 note='Date-specific operator offer created.',
@@ -328,11 +328,12 @@ def dispatch_booking_to_matching_operators(booking, *, selected_operator_id=None
                 content=f"New field job request #{assignment.id} for {locked_booking.equipment.title}. Accept or decline before the offer expires.",
             )
             if locked_booking.status == 'Approved':
-                from .workflow_service import notify_parties
+                from .workflow_service import notify_parties, record_booking_status_event
                 old_status = locked_booking.status
                 locked_booking.status = 'Awaiting Dispatch'
                 locked_booking.notes = ((locked_booking.notes or '') + f" [Status Transition] {old_status} -> Awaiting Dispatch at {timezone.now().isoformat()} by dispatch service")[-12000:]
                 locked_booking.save(update_fields=['status', 'notes'])
+                record_booking_status_event(locked_booking, old_status, 'Awaiting Dispatch')
                 notify_parties(locked_booking, 'Awaiting Dispatch', locked_booking.equipment.owner)
             return assignment
         return None
@@ -356,10 +357,10 @@ def _expire_assignment_and_redispatch(assignment_id):
         assignment.status_notes = 'Operator offer expired before acceptance.'
         assignment.save(update_fields=['status', 'cancelled_at', 'status_notes'])
         JobStatusHistory.objects.create(
-            assignment=assignment, from_status='REQUESTED', to_status='CANCELLED', note=assignment.status_notes
+            assignment=assignment, from_status='REQUESTED', to_status='CANCELLED', actor_role='System', note=assignment.status_notes
         )
         booking_id = assignment.booking_id
-        should_retry = booking.status == 'Awaiting Dispatch' and not booking.selected_operator_profile_id
+        should_retry = booking.status == 'Awaiting Dispatch'
     if booking_id and should_retry:
         dispatch_booking_to_matching_operators(Booking.objects.get(pk=booking_id))
     return True
@@ -617,12 +618,12 @@ def operator_accept_job_view(request, pk):
                 JobStatusHistory.objects.create(
                     assignment=assignment,
                     from_status=previous_status,
-                    to_status='ACCEPTED',
+                    to_status='ACCEPTED', actor=request.user, actor_name=request.user.username, actor_role=request.user.role,
                     operator_lat=assignment.current_operator_lat,
                     operator_lng=assignment.current_operator_lng,
                     note='Operator accepted the date-reserved job offer.',
                 )
-                sync_booking_status_from_assignment(assignment, 'ACCEPTED', profile.user)
+                sync_booking_status_from_assignment(assignment, 'ACCEPTED', request.user)
                 Notification.objects.create(user=booking.equipment.owner, content=f"Operator {profile.full_name or profile.user.username} accepted Booking #{booking.id}.")
                 Notification.objects.create(user=booking.farmer, content=f"Operator {profile.full_name or profile.user.username} accepted Booking #{booking.id}.")
     except OperatorJobAssignment.DoesNotExist:
@@ -663,10 +664,10 @@ def operator_reject_job_view(request, pk):
             assignment.rejection_reason = reason
             assignment.save(update_fields=['status', 'rejected_at', 'rejection_reason'])
             JobStatusHistory.objects.create(
-                assignment=assignment, from_status='REQUESTED', to_status='REJECTED',
+                assignment=assignment, from_status='REQUESTED', to_status='REJECTED', actor=request.user, actor_name=request.user.username, actor_role=request.user.role,
                 note=f"Declined by operator: {reason}",
             )
-            if booking.status == 'Awaiting Dispatch' and not booking.selected_operator_profile_id:
+            if booking.status == 'Awaiting Dispatch':
                 retry_booking_id = booking.pk
             for recipient in (booking.farmer, booking.equipment.owner):
                 Notification.objects.create(user=recipient, content=f"Operator declined Booking #{booking.id}. {reason}")
@@ -681,6 +682,30 @@ def operator_reject_job_view(request, pk):
         "reassignment_created": bool(new_assignment),
         "reassignment_status": new_assignment.status if new_assignment else None,
     }, status=status.HTTP_200_OK)
+
+
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+def confirm_handover_view(request, pk):
+    """The owner records handover before the operator can confirm collection."""
+    try:
+        with transaction.atomic():
+            booking_id = OperatorJobAssignment.objects.values_list('booking_id', flat=True).get(pk=pk)
+            booking = Booking.objects.select_for_update().select_related('equipment', 'farmer').get(pk=booking_id)
+            assignment = OperatorJobAssignment.objects.select_for_update().select_related('operator__user').get(pk=pk)
+            if request.user.role != 'Owner' or booking.equipment.owner_id != request.user.id:
+                return Response({'error': 'Only the equipment owner can confirm handover.'}, status=status.HTTP_403_FORBIDDEN)
+            if booking.status in TERMINAL_BOOKING_STATUSES or assignment.status != 'ARRIVED_AT_PICKUP':
+                return Response({'error': 'The operator must arrive at pickup before handover.'}, status=status.HTTP_409_CONFLICT)
+            if not assignment.owner_handover_confirmed_at:
+                assignment.owner_handover_confirmed_at = timezone.now()
+                assignment.save(update_fields=['owner_handover_confirmed_at'])
+                JobStatusHistory.objects.create(assignment=assignment, from_status=assignment.status, to_status=assignment.status, actor=request.user, actor_name=request.user.username, actor_role=request.user.role, note='Owner confirmed machinery handover.')
+                Notification.objects.create(user=assignment.operator.user, content=f'Owner confirmed handover for Booking #{booking.id}; confirm collection after inspection.')
+                Notification.objects.create(user=booking.farmer, content=f'Owner confirmed machinery handover for Booking #{booking.id}.')
+            return Response(OperatorJobAssignmentSerializer(assignment, context={'request': request}).data)
+    except (OperatorJobAssignment.DoesNotExist, Booking.DoesNotExist):
+        return Response({'error': 'Job assignment not found.'}, status=status.HTTP_404_NOT_FOUND)
 
 
 # --- JOB LIFECYCLE & STATUS TRANSITIONS ---
@@ -729,6 +754,9 @@ def update_job_status_transition_view(request, pk):
                 return Response({"error": f"Booking is {booking.status}; this assignment requires reconciliation and cannot advance."}, status=status.HTTP_409_CONFLICT)
             if assignment.expires_at and assignment.expires_at <= timezone.now() and current_status == 'REQUESTED':
                 return Response({"error": "This operator offer has expired."}, status=status.HTTP_410_GONE)
+
+            if target_status == 'MACHINE_COLLECTED' and not assignment.owner_handover_confirmed_at:
+                return Response({'error': 'The equipment owner must confirm handover before collection.'}, status=status.HTTP_409_CONFLICT)
 
             if target_status == 'IN_PROGRESS':
                 from .booking_eligibility import start_reason
@@ -799,13 +827,13 @@ def update_job_status_transition_view(request, pk):
                 assignment.cancelled_at = now
             assignment.save()
 
-            sync_booking_status_from_assignment(assignment, target_status, assignment.operator.user)
+            sync_booking_status_from_assignment(assignment, target_status, request.user)
             if target_status in {'COMPLETED', 'CANCELLED'}:
                 _release_operator_availability(assignment.operator)
             JobStatusHistory.objects.create(
                 assignment=assignment,
                 from_status=current_status,
-                to_status=target_status,
+                to_status=target_status, actor=request.user, actor_name=request.user.username, actor_role=request.user.role,
                 operator_lat=assignment.current_operator_lat,
                 operator_lng=assignment.current_operator_lng,
                 note=note,

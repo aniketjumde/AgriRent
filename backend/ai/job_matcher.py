@@ -26,15 +26,10 @@ def haversine_distance(lat1, lon1, lat2, lon2):
 
 
 def rank_matching_operators_for_booking(booking, max_results=5, exclude_operator_ids=None):
-    """
-    Rank available verified operators for a specific booking using a weighted scoring model.
-    Weights:
-      - Machinery match (Required / High priority): 30 pts
-      - Distance to pickup location (Proximity): 35 pts
-      - Experience & Rating: 20 pts
-      - Current Workload / Availability: 15 pts
-    """
+    """Greedy nearest-neighbor dispatch, with score and ID as tie-breakers."""
     equipment = booking.equipment
+    if equipment.location_latitude is None or equipment.location_longitude is None:
+        return []
     pickup_lat = float(equipment.location_latitude)
     pickup_lng = float(equipment.location_longitude)
     # A missing destination is not the pickup location. Do not dispatch a
