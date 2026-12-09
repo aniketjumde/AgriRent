@@ -70,10 +70,10 @@ For fast verification, testing, and live inspection, AgriRent includes 15 seeded
 ### Platform Administrator Account
 - **Username**: `admin`
 - **Email**: `admin@agrirent.com`
-- **Password**: `Demo@AgriRent2026`
+- **Password**: `admin@AgriRent2026`
 
 ---
-
+    
 ## 4. Authentication Architecture & Security Rules
 
 1. **Dual Identifier Login**: The login endpoint (`/api/auth/login/`) accepts either `username` or `email` along with `password`.
