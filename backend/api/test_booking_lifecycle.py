@@ -195,3 +195,41 @@ class BookingLifecycleTestCase(TestCase):
         self.assertEqual(booking.status, 'Approved')
         self.assertIn('Owner verified machinery inspection passed.', booking.notes)
         self.assertIn('[Status Transition] Pending -> Approved', booking.notes)
+
+    def test_equipment_only_booking_completion_requires_capture(self):
+        from api.models import PaymentTransaction
+        start = timezone.now() + timedelta(days=10)
+        end = start + timedelta(hours=4)
+        self.client.force_authenticate(user=self.farmer)
+        quote = self.client.post('/api/pricing/quote/', {
+            'equipment_id': self.equipment.id, 'start_date': start.isoformat(),
+            'end_date': end.isoformat(), 'rental_type': 'hourly', 'duration': 4,
+            'farmer_lat': 18.52, 'farmer_lng': 73.85, 'requires_operator': False,
+            'delivery_option': 'Pickup', 'insurance_opt_in': False,
+        }, format='json')
+        self.assertEqual(quote.status_code, 200, quote.data)
+        created = self.client.post('/api/bookings/', {
+            'equipment': self.equipment.id, 'quote_id': quote.data['quote_id'],
+        }, format='json')
+        self.assertEqual(created.status_code, 201, created.data)
+        booking = Booking.objects.get(pk=created.data['id'])
+        self.assertFalse(booking.requires_operator)
+        self.client.force_authenticate(user=self.owner)
+        url = f'/api/bookings/{booking.id}/status/'
+        for state in ('Approved', 'In Transit', 'Arrived'):
+            result = self.client.patch(url, {'status': state}, format='json')
+            self.assertEqual(result.status_code, 200, result.data)
+        denied = self.client.patch(url, {'status': 'In Progress'}, format='json')
+        self.assertEqual(denied.status_code, 400)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'Arrived')
+        # A database fixture, not a live or test-mode provider transaction.
+        PaymentTransaction.objects.create(booking=booking, farmer=self.farmer,
+            razorpay_order_id='order_no_operator_fixture', razorpay_payment_id='pay_no_operator_fixture',
+            amount=booking.total_cost, status='Captured')
+        for state in ('In Progress', 'Completed', 'Closed'):
+            result = self.client.patch(url, {'status': state}, format='json')
+            self.assertEqual(result.status_code, 200, result.data)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, 'Closed')
+        self.assertFalse(booking.operator_assignments.exists())

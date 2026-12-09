@@ -68,7 +68,8 @@
           ],
           "path": [
             "pricing",
-            "quote"
+            "quote",
+            ""
           ]
         },
         "auth": {
@@ -133,7 +134,8 @@
             "{{base_url}}"
           ],
           "path": [
-            "bookings"
+            "bookings",
+            ""
           ]
         },
         "auth": {
@@ -186,7 +188,8 @@
             "{{base_url}}"
           ],
           "path": [
-            "bookings"
+            "bookings",
+            ""
           ]
         },
         "auth": {
@@ -239,7 +242,8 @@
           ],
           "path": [
             "operator",
-            "availability"
+            "availability",
+            ""
           ]
         },
         "auth": {
@@ -292,7 +296,8 @@
           ],
           "path": [
             "operator",
-            "availability"
+            "availability",
+            ""
           ]
         },
         "auth": {
@@ -340,7 +345,8 @@
           ],
           "path": [
             "operator",
-            "nearby"
+            "nearby",
+            ""
           ]
         },
         "auth": {
@@ -385,7 +391,8 @@
           "path": [
             "bookings",
             "{{booking_id}}",
-            "damage"
+            "damage",
+            ""
           ]
         },
         "auth": {

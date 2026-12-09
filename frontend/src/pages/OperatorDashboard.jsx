@@ -7,7 +7,7 @@ import {
   AlertTriangle, DollarSign, Award, Check, X, RefreshCw, Radio,
   ArrowRight, Compass, Calendar, ChevronRight, User, Wrench, FileText,
   CheckCircle2, Bell, Settings, LayoutDashboard, History, Activity,
-  Search, Filter, TrendingUp, Star, Map, AlertCircle
+  Search, Filter, TrendingUp, Star, Map, AlertCircle, MessageCircle, Send
 } from 'lucide-react';
 
 const isLocalMockMode = (token) => {
@@ -59,6 +59,34 @@ export default function OperatorDashboard() {
   const [chatMessages, setChatMessages] = useState([]);
   const [newMessage, setNewMessage] = useState('');
   const [gpsPermissionNotice, setGpsPermissionNotice] = useState('');
+
+  const openChatForJob = async (job) => {
+    const bookingId = job.booking_id || job.booking;
+    if (!bookingId) return;
+    try {
+      const messages = await apiFetch(`/api/bookings/${bookingId}/messages/`);
+      setChatMessages(messages);
+      setNewMessage('');
+      setActiveChatBooking({ ...job, id: bookingId });
+    } catch (error) {
+      window.alert(error.message || 'Unable to open booking chat.');
+    }
+  };
+
+  const handleSendChatMessage = async (event) => {
+    event.preventDefault();
+    const content = newMessage.trim();
+    if (!content || !activeChatBooking) return;
+    try {
+      const message = await apiFetch(`/api/bookings/${activeChatBooking.id}/messages/`, {
+        method: 'POST', body: JSON.stringify({ content })
+      });
+      setChatMessages(previous => [...previous, message]);
+      setNewMessage('');
+    } catch (error) {
+      window.alert(error.message || 'Unable to send message.');
+    }
+  };
 
   // Profile Edit Form State
   const [editProfile, setEditProfile] = useState({
