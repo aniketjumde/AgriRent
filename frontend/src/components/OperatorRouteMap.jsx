@@ -143,7 +143,7 @@ export default function OperatorRouteMap({
 
     // 4. Draw route lines based on workflow step
     // Phase 1: Heading to pickup -> Operator to Pickup (Amber dashed line)
-    const isHeadingToPickup = ['ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP'].includes(status);
+    const isHeadingToPickup = ['ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'].includes(status);
     if (isHeadingToPickup && operatorCoordinates && pickupCoordinates) {
       const poly = L.polyline([
         [operatorCoordinates.latitude, operatorCoordinates.longitude],

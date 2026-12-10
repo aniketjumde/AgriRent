@@ -70,6 +70,7 @@ def booking_actions(booking, user):
     handover_at_pickup = booking.status == 'Awaiting Dispatch' and booking.operator_assignments.filter(
         status='ARRIVED_AT_PICKUP', owner_handover_confirmed_at__isnull=False
     ).exists()
+    return_in_progress = booking.operator_assignments.filter(status__in=['WORK_COMPLETED', 'RETURNING_TO_PICKUP']).exists()
     can_review = bool((owner or admin) and booking.status == 'Pending' and (
         not booking.payment_before_approval or (booking.booking_submitted_at and verified_capture(booking) and booking.owner_approval_deadline and booking.owner_approval_deadline > timezone.now())
     ))
@@ -82,7 +83,7 @@ def booking_actions(booking, user):
         'start': {'allowed': bool(can_start_actor and not start_error), 'reason': start_error or ('' if can_start_actor else 'You cannot start this booking.')},
         'request_operator': {'allowed': can_dispatch},
         'verify_service': {'allowed': bool(farmer and booking.payment_before_approval and booking.status == 'Completed' and not booking.service_verified_at)},
-        'confirm_return': {'allowed': bool(owner and (handover_at_pickup or booking.status in {'In Transit', 'Arrived', 'Completed', 'Closed'}) and not booking.equipment_returned_at)},
+        'confirm_return': {'allowed': bool(owner and (handover_at_pickup or booking.status in {'In Transit', 'Arrived', 'Completed', 'Closed'}) and not booking.equipment_returned_at and not return_in_progress), 'reason': 'Waiting for the operator to arrive at the return location.' if return_in_progress else ''},
         'close': {'allowed': bool((farmer or owner or admin) and booking.status == 'Completed' and (not booking.requires_return_confirmation or (booking.equipment_returned_at and verified_capture(booking) and (not booking.payment_before_approval or booking.service_verified_at))))},
         'payment_verified': verified_capture(booking),
     }

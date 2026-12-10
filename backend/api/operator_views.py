@@ -233,7 +233,8 @@ def admin_operator_verifications_view(request, pk=None):
 
 OP_ACTIVE_ASSIGNMENT_STATES = [
     'REQUESTED', 'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP',
-    'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS'
+    'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS',
+    'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'
 ]
 
 
@@ -495,18 +496,20 @@ def operator_dashboard_jobs_view(request):
     ).order_by('-requested_at')
 
     # Job buckets
-    nonterminal_jobs = all_jobs.exclude(booking__status__in=TERMINAL_BOOKING_STATUSES)
-    review_jobs = all_jobs.filter(booking__status__in=TERMINAL_BOOKING_STATUSES, status__in=OP_ACTIVE_ASSIGNMENT_STATES)
+    returning = Q(booking__status='Completed', status__in=['WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'])
+    nonterminal_jobs = all_jobs.filter(~Q(booking__status__in=TERMINAL_BOOKING_STATUSES) | returning)
+    review_jobs = all_jobs.filter(booking__status__in=TERMINAL_BOOKING_STATUSES, status__in=OP_ACTIVE_ASSIGNMENT_STATES).exclude(returning)
     new_requests = nonterminal_jobs.filter(status='REQUESTED')
     active_in_progress = nonterminal_jobs.filter(status__in=[
         'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP',
-        'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS'
+        'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS',
+        'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'
     ])
     upcoming_jobs = nonterminal_jobs.filter(status='ACCEPTED', booking__start_date__gt=timezone.now()).order_by('booking__start_date', 'id')
     ongoing_jobs = active_in_progress.exclude(pk__in=upcoming_jobs.values('pk')).order_by('booking__start_date', 'id')
     cancelled_jobs = all_jobs.filter(status='CANCELLED')
     completed_jobs = all_jobs.filter(status='COMPLETED')
-    history_jobs = all_jobs.filter(Q(status__in=['COMPLETED', 'REJECTED', 'CANCELLED']) | Q(booking__status__in=TERMINAL_BOOKING_STATUSES, status__in=OP_ACTIVE_ASSIGNMENT_STATES))
+    history_jobs = all_jobs.filter(Q(status__in=['COMPLETED', 'REJECTED', 'CANCELLED']) | Q(booking__status__in=TERMINAL_BOOKING_STATUSES, status__in=OP_ACTIVE_ASSIGNMENT_STATES)).exclude(returning)
 
     # Earnings are shown only when a provider-verified capture exists. The app
     # does not integrate owner/operator payout settlement, so paid-out totals stay zero.
@@ -523,7 +526,8 @@ def operator_dashboard_jobs_view(request):
     # Performance metrics use real assignment timestamps and recorded GPS milestones.
     accepted_states = [
         'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED',
-        'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS', 'COMPLETED'
+        'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS', 'WORK_COMPLETED',
+        'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN', 'COMPLETED'
     ]
     total_assigned_count = all_jobs.exclude(status='CANCELLED').exclude(pk__in=review_jobs.values('pk')).count()
     accepted_count = all_jobs.filter(status__in=accepted_states).exclude(pk__in=review_jobs.values('pk')).count()
@@ -742,7 +746,10 @@ VALID_TRANSITIONS = {
     'MACHINE_COLLECTED': ['TRAVELLING_TO_FARM', 'CANCELLED'],
     'TRAVELLING_TO_FARM': ['ARRIVED_AT_FARM', 'CANCELLED'],
     'ARRIVED_AT_FARM': ['IN_PROGRESS', 'CANCELLED'],
-    'IN_PROGRESS': ['COMPLETED'],
+    'IN_PROGRESS': ['WORK_COMPLETED'],
+    'WORK_COMPLETED': ['RETURNING_TO_PICKUP'],
+    'RETURNING_TO_PICKUP': ['ARRIVED_AT_RETURN'],
+    'ARRIVED_AT_RETURN': [],
     'COMPLETED': [],
     'REJECTED': [],
     'CANCELLED': []
@@ -774,7 +781,7 @@ def update_job_status_transition_view(request, pk):
                 return Response({
                     "error": f"Invalid transition from '{current_status}' to '{target_status}'. Allowed: {allowed_next}"
                 }, status=status.HTTP_400_BAD_REQUEST)
-            if booking.status in TERMINAL_BOOKING_STATUSES:
+            if booking.status in TERMINAL_BOOKING_STATUSES and not (booking.status == 'Completed' and current_status in {'WORK_COMPLETED', 'RETURNING_TO_PICKUP'}):
                 return Response({"error": f"Booking is {booking.status}; this assignment requires reconciliation and cannot advance."}, status=status.HTTP_409_CONFLICT)
             if assignment.expires_at and assignment.expires_at <= timezone.now() and current_status == 'REQUESTED':
                 return Response({"error": "This operator offer has expired."}, status=status.HTTP_410_GONE)
@@ -849,7 +856,7 @@ def update_job_status_transition_view(request, pk):
                     assignment.estimated_travel_distance_km = None
                     assignment.estimated_arrival_minutes = None
                     assignment.eta_timestamp = None
-            elif target_status in {'ARRIVED_AT_FARM', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'}:
+            elif target_status in {'ARRIVED_AT_FARM', 'IN_PROGRESS', 'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN', 'COMPLETED', 'CANCELLED'}:
                 assignment.estimated_travel_distance_km = None
                 assignment.estimated_arrival_minutes = None
                 assignment.eta_timestamp = None
@@ -861,10 +868,8 @@ def update_job_status_transition_view(request, pk):
                 assignment.farm_arrival_at = now
             elif target_status == 'IN_PROGRESS':
                 assignment.work_started_at = now
-            elif target_status == 'COMPLETED':
+            elif target_status == 'WORK_COMPLETED':
                 assignment.completed_at = now
-                assignment.operator.total_jobs_completed += 1
-                assignment.operator.save(update_fields=['total_jobs_completed', 'updated_at'])
             elif target_status == 'CANCELLED':
                 assignment.cancelled_at = now
             assignment.save()
@@ -883,7 +888,7 @@ def update_job_status_transition_view(request, pk):
                 operator_lng=assignment.current_operator_lng,
                 note=note,
             )
-            if target_status in {'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM'}:
+            if target_status in {'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'}:
                 Notification.objects.create(user=booking.farmer, content=f"Operator job #{assignment.id} advanced to {target_status.replace('_', ' ').title()}.")
                 Notification.objects.create(user=booking.equipment.owner, content=f"Operator job #{assignment.id} advanced to {target_status.replace('_', ' ').title()}.")
     except OperatorJobAssignment.DoesNotExist:
@@ -927,13 +932,14 @@ def update_operator_location_view(request, pk):
     if assignment.operator.user != user and user.role != 'Admin':
         return Response({"error": "Unauthorized location update."}, status=status.HTTP_403_FORBIDDEN)
 
-    if booking.status in TERMINAL_BOOKING_STATUSES:
+    if booking.status in TERMINAL_BOOKING_STATUSES and not (booking.status == 'Completed' and assignment.status in {'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'}):
         return Response({"error": "Booking is terminal; this assignment requires reconciliation."}, status=status.HTTP_409_CONFLICT)
 
     # Active states for tracking
     active_tracking_states = [
         'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP',
-        'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS'
+        'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS',
+        'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'
     ]
     if assignment.status not in active_tracking_states:
         return Response({"error": f"Live tracking is inactive in status '{assignment.status}'."}, status=status.HTTP_400_BAD_REQUEST)
@@ -956,14 +962,14 @@ def update_operator_location_view(request, pk):
     # Auto compute distance to current target:
     # If before machine pickup -> distance to pickup
     # If after machine pickup -> distance to farm destination
-    if assignment.status in ['ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP']:
+    if assignment.status in ['ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN']:
         target_lat = (float(assignment.pickup_latitude) if assignment.pickup_latitude is not None else None)
         target_lng = (float(assignment.pickup_longitude) if assignment.pickup_longitude is not None else None)
     else:
         target_lat = (float(assignment.destination_latitude) if assignment.destination_latitude is not None else None)
         target_lng = (float(assignment.destination_longitude) if assignment.destination_longitude is not None else None)
 
-    if target_lat is None or target_lng is None or assignment.status in {'ARRIVED_AT_FARM', 'IN_PROGRESS'}:
+    if target_lat is None or target_lng is None or assignment.status in {'ARRIVED_AT_FARM', 'IN_PROGRESS', 'WORK_COMPLETED', 'ARRIVED_AT_RETURN'}:
         assignment.estimated_travel_distance_km = None
         assignment.estimated_arrival_minutes = None
         assignment.eta_timestamp = None
@@ -1023,13 +1029,13 @@ def get_job_tracking_data_view(request, pk):
     if not (is_operator or is_farmer or is_owner or is_admin):
         return Response({"error": "Unauthorized access to job tracking data."}, status=status.HTTP_403_FORBIDDEN)
 
-    if assignment.booking.status in TERMINAL_BOOKING_STATUSES and assignment.status in OP_ACTIVE_ASSIGNMENT_STATES:
+    if assignment.booking.status in TERMINAL_BOOKING_STATUSES and assignment.status in OP_ACTIVE_ASSIGNMENT_STATES and not (assignment.booking.status == 'Completed' and assignment.status in {'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'}):
         return Response({"error": "Booking is terminal; this assignment requires reconciliation."}, status=status.HTTP_409_CONFLICT)
 
     # Do not expose the Operator's live position/contact or farm route before they accept.
     if assignment.status not in {
         'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED',
-        'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS', 'COMPLETED',
+        'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS', 'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN', 'COMPLETED',
     }:
         return Response({"error": "Live tracking is available after the Operator accepts the assignment."}, status=status.HTTP_409_CONFLICT)
 

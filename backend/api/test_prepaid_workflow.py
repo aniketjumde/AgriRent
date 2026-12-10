@@ -88,7 +88,7 @@ class PrepaidWorkflowTests(TestCase):
             started = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status':'IN_PROGRESS'}, format='json')
             self.assertEqual(started.status_code, 200, started.data)
         with patch('django.utils.timezone.now', return_value=self.start+timedelta(hours=1)):
-            done = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status':'COMPLETED'}, format='json')
+            done = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status':'WORK_COMPLETED'}, format='json')
             self.assertEqual(done.status_code, 200, done.data)
         self.client.force_authenticate(self.owner)
         premature = self.client.patch(f'/api/bookings/{booking.id}/status/', {'status':'Closed'}, format='json')
@@ -98,10 +98,64 @@ class PrepaidWorkflowTests(TestCase):
         self.assertEqual(verified.status_code, 200, verified.data)
         self.assertEqual(verified.data['status'], 'Completed')
         self.client.force_authenticate(self.owner)
+        self.assertEqual(self.client.post(f'/api/bookings/{booking.id}/confirm-return/').status_code, 409)
+        self.client.force_authenticate(self.operator)
+        for state in ('RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'):
+            result = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status': state}, format='json')
+            self.assertEqual(result.status_code, 200, result.data)
+        self.client.force_authenticate(self.owner)
         returned = self.client.post(f'/api/bookings/{booking.id}/confirm-return/')
         self.assertEqual(returned.status_code, 200, returned.data)
         self.assertEqual(returned.data['status'], 'Closed')
         self.assertEqual(returned.data['work_duration_seconds'], 3540)
+
+    def test_return_before_farmer_verification_and_duplicate_requests(self):
+        booking = self.reserve()
+        self.pay(booking)
+        booking.status = 'Completed'
+        booking.operator_assigned = self.operator
+        booking.work_started_at = timezone.now() - timedelta(hours=1)
+        booking.work_completed_at = timezone.now()
+        booking.save(update_fields=['status', 'operator_assigned', 'work_started_at', 'work_completed_at'])
+        job = OperatorJobAssignment.objects.create(booking=booking, operator=self.profile,
+            status='WORK_COMPLETED', work_started_at=booking.work_started_at, completed_at=booking.work_completed_at,
+            pickup_latitude=18.52, pickup_longitude=73.85, destination_latitude=18.6, destination_longitude=73.9)
+        from io import StringIO
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+        output = StringIO()
+        call_command('audit_operator_assignments', stdout=output)
+        self.assertNotIn(f'assignment={job.id} ', output.getvalue())
+        with self.assertRaises(CommandError):
+            call_command('audit_operator_assignments', resolve_completed_as_cancelled=job.id, reason='must not cancel ongoing return', stdout=StringIO())
+        from ai.job_matcher import schedule_conflicts
+        other = Booking(equipment=self.equipment, start_date=booking.start_date, end_date=booking.end_date)
+        self.assertTrue(schedule_conflicts(self.profile, other))
+        self.client.force_authenticate(self.farmer)
+        self.assertEqual(self.client.post(f'/api/operator/jobs/{job.id}/status/', {'status':'RETURNING_TO_PICKUP'}, format='json').status_code, 403)
+        self.client.force_authenticate(self.owner)
+        self.assertEqual(self.client.post(f'/api/bookings/{booking.id}/confirm-return/').status_code, 409)
+        self.client.force_authenticate(self.operator)
+        self.assertEqual(self.client.post(f'/api/operator/jobs/{job.id}/status/', {'status':'ARRIVED_AT_RETURN'}, format='json').status_code, 400)
+        for state in ('RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'):
+            response = self.client.post(f'/api/operator/jobs/{job.id}/status/', {'status':state}, format='json')
+            self.assertEqual(response.status_code, 200, response.data)
+            if state == 'RETURNING_TO_PICKUP':
+                location = self.client.post(f'/api/operator/jobs/{job.id}/location/', {'latitude':18.52, 'longitude':73.85}, format='json')
+                self.assertEqual(location.status_code, 200, location.data)
+                self.assertEqual(location.data['estimated_travel_distance_km'], 0.0)
+        self.client.force_authenticate(self.owner)
+        returned = self.client.post(f'/api/bookings/{booking.id}/confirm-return/')
+        self.assertEqual(returned.status_code, 200, returned.data)
+        self.assertEqual(returned.data['status'], 'Completed')
+        self.assertEqual(self.client.post(f'/api/bookings/{booking.id}/confirm-return/').status_code, 200)
+        self.profile.refresh_from_db()
+        self.assertEqual(self.profile.total_jobs_completed, 1)
+        self.assertFalse(schedule_conflicts(self.profile, other))
+        self.client.force_authenticate(self.farmer)
+        closed = self.client.post(f'/api/bookings/{booking.id}/verify-service/')
+        self.assertEqual(closed.status_code, 200, closed.data)
+        self.assertEqual(closed.data['status'], 'Closed')
 
     def test_expired_unpaid_hold_is_cancelled_without_refund(self):
         booking = self.reserve(operator=False)

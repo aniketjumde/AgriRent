@@ -272,7 +272,7 @@ class OperatorModuleTests(TestCase):
         booking.refresh_from_db()
         self.assertEqual(booking.status, 'In Progress')
 
-        step7 = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status': 'COMPLETED'})
+        step7 = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status': 'WORK_COMPLETED'})
         self.assertEqual(step7.status_code, status.HTTP_200_OK)
         booking.refresh_from_db()
         self.assertEqual(booking.status, 'Completed')

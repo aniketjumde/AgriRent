@@ -3,6 +3,7 @@ import { Tractor, Sparkles, Sprout, Plus, Edit2, Check, X, TrendingUp, RefreshCw
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import EquipmentLocationPicker from '../components/EquipmentLocationPicker';
+import BookingTimeline from '../components/BookingTimeline';
 
 import { getFallbackImage, handleImageError } from '../components/machineryImages';
 
@@ -14,6 +15,7 @@ export default function OwnerDashboard() {
 
   const [listings, setListings] = useState([]);
   const [bookings, setBookings] = useState([]);
+  const [workflowError, setWorkflowError] = useState('');
   const [analytics, setAnalytics] = useState(null);
   const [loading, setLoading] = useState(false);
 
@@ -327,6 +329,7 @@ export default function OwnerDashboard() {
 
     <div className="max-w-7xl mx-auto px-4 py-8 space-y-8 font-sans">
       
+      {workflowError && <p role="alert" className="p-3 rounded-xl bg-red-50 text-red-700 text-xs">{workflowError} <button className="underline" onClick={() => setWorkflowError('')}>Dismiss</button></p>}
       {/* 1. Header & Actions */}
       <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
@@ -697,6 +700,8 @@ export default function OwnerDashboard() {
                     {b.work_duration_seconds != null && <p className="text-slate-450">Recorded work: {(b.work_duration_seconds / 3600).toFixed(2)} hours</p>}
                     {b.status === 'Approved' && !b.requires_operator && b.actions?.dispatch_equipment?.reason && <p className="text-slate-450">{b.actions.dispatch_equipment.reason}</p>}
                     {b.status === 'Arrived' && b.actions?.start?.reason && <p className="text-slate-450">{b.actions.start.reason}</p>}
+                    {b.actions?.confirm_return?.reason && <p className="text-amber-700">{b.actions.confirm_return.reason}</p>}
+                    <BookingTimeline booking={b} />
                     <p className="text-slate-400">Booking ID: <strong className="text-slate-700 dark:text-slate-350">#AGR-{b.id}</strong></p>
                   </div>
                   <div className="flex gap-2">
@@ -715,7 +720,7 @@ export default function OwnerDashboard() {
                         try {
                           await apiFetch(`/api/operator/jobs/${b.latest_assignment.id}/confirm-handover/`, { method: 'POST' });
                           setBookings(await apiFetch('/api/bookings/'));
-                        } catch (error) { alert('Could not confirm handover: ' + error.message); }
+                        } catch (error) { setWorkflowError(error.message || 'Could not confirm handover. Please try again.'); }
                       }} className="px-2.5 py-1.5 bg-indigo-600 text-white rounded-lg text-xs font-bold">Confirm handover</button>
                     )}
                     {b.operator_assigned && (
@@ -737,7 +742,7 @@ export default function OwnerDashboard() {
                         try {
                           await apiFetch(`/api/bookings/${b.id}/confirm-return/`, { method: 'POST' });
                           setBookings(await apiFetch('/api/bookings/'));
-                        } catch (error) { alert('Could not confirm return: ' + error.message); }
+                        } catch (error) { setWorkflowError(error.message || 'Could not confirm return. Please try again.'); }
                       }} className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-bold">Confirm machinery return</button>
                     )}
                     {!b.requires_operator && b.status === 'In Progress' && (
