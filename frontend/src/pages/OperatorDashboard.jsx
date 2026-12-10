@@ -574,9 +574,10 @@ export default function OperatorDashboard() {
                 </div>
 
                 {/* 2. Upcoming Jobs */}
-                <div 
+                <button
+                  type="button"
                   onClick={() => setActiveSection('schedule')}
-                  className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-4 cursor-pointer hover:shadow-md transition-all hover:scale-[1.02]"
+                  className="w-full text-left bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-4 cursor-pointer hover:shadow-md transition-all hover:scale-[1.02]"
                 >
                   <div className="w-12 h-12 rounded-xl bg-sky-500/10 flex items-center justify-center text-sky-600 dark:text-sky-400 flex-shrink-0">
                     <Calendar className="w-6 h-6" />
@@ -585,12 +586,13 @@ export default function OperatorDashboard() {
                     <span className="block text-[10px] text-slate-400 uppercase tracking-wider font-extrabold">Upcoming Jobs</span>
                     <strong className="text-xl sm:text-2xl text-slate-800 dark:text-white font-black">{upcomingJobs.length} Scheduled</strong>
                   </div>
-                </div>
+                </button>
 
                 {/* 3. Active Job */}
-                <div 
+                <button
+                  type="button"
                   onClick={() => setActiveSection('active-tracking')}
-                  className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-4 cursor-pointer hover:shadow-md transition-all hover:scale-[1.02]"
+                  className="w-full text-left bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-4 cursor-pointer hover:shadow-md transition-all hover:scale-[1.02]"
                 >
                   <div className="w-12 h-12 rounded-xl bg-blue-500/10 flex items-center justify-center text-blue-600 dark:text-blue-400 flex-shrink-0">
                     <Compass className="w-6 h-6" />
@@ -599,7 +601,7 @@ export default function OperatorDashboard() {
                     <span className="block text-[10px] text-slate-400 uppercase tracking-wider font-extrabold">Active Job</span>
                     <strong className="text-xl sm:text-2xl text-slate-800 dark:text-white font-black">{activeJobs.length} Ongoing</strong>
                   </div>
-                </div>
+                </button>
 
                 {/* 4. Completed Jobs */}
                 <div 
