@@ -1,3 +1,4 @@
+from .demo_access import demo_access_view
 from .prepaid_views import verify_service
 from .return_views import confirm_equipment_return
 from .geocoding_views import geocode_view
@@ -61,6 +62,7 @@ urlpatterns = [
     # Auth Routes
     path('auth/register/', register_view, name='register'),
     path('auth/login/', login_view, name='login'),
+    path('auth/demo-access/', demo_access_view, name='demo-access'),
     path('auth/refresh/', TokenRefreshView.as_view(), name='token-refresh'),
     path('auth/logout/', logout_view, name='logout'),
     path('auth/me/', get_me_view, name='auth-me'),
