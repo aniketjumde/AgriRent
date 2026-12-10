@@ -296,6 +296,17 @@ class PrepaidWorkflowTests(TestCase):
                     response = self.client.patch(f'/api/operator/jobs/{job.id}/status/', {'status': milestone}, format='json')
                     self.assertEqual(response.status_code, 200, response.data)
                     self.assertEqual(response.data['status'], milestone)
+                    next_action = response.data['actions']['operator_next']
+                    self.assertIsInstance(next_action['allowed'], bool)
+                    self.assertIsInstance(next_action['reason'], str)
+                    next_index = [state for state, _ in expected].index(milestone) + 1
+                    self.assertEqual(next_action['status'], expected[next_index][0] if next_index < len(expected) else None)
+                    if milestone == 'ARRIVED_AT_PICKUP':
+                        self.assertFalse(next_action['allowed'])
+                        self.assertIn('handover', next_action['reason'])
+                    elif milestone == 'ARRIVED_AT_RETURN':
+                        self.assertFalse(next_action['allowed'])
+                        self.assertIn('Owner', next_action['reason'])
                     booking.refresh_from_db()
                     self.assertEqual(booking.status, booking_status)
                     for user in (self.farmer, self.owner):
