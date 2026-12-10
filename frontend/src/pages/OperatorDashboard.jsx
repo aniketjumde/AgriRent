@@ -290,7 +290,7 @@ export default function OperatorDashboard() {
       const res = await apiFetch(`/api/operator/jobs/${jobId}/accept/`, { method: 'POST' });
       dashboardVersionRef.current += 1;
       setSelectedJob(res);
-      setActiveSection(new Date(res.start_date) > new Date() ? 'schedule' : 'active-tracking');
+      setActiveSection('schedule');
       await loadDashboardData();
     } catch (e) {
       alert("Could not accept job: " + e.message);
@@ -1028,7 +1028,7 @@ export default function OperatorDashboard() {
                     </div>
 
                     {trackingError && <p role="alert" className="text-xs text-red-600">{trackingError}</p>}
-                    <p className="text-xs text-slate-500">Straight-line map and estimated travel time at 25 km/h; not turn-by-turn navigation. Location sharing requires your permission.</p>
+                    <p className="text-xs text-slate-500">The map shows a straight-line route, not turn-by-turn navigation. Location sharing requires your permission.</p>
                     {directionsUrl ? <a href={directionsUrl} target="_blank" rel="noopener noreferrer" className="text-xs font-bold text-blue-600">Open directions to {toPickup ? 'pickup' : 'farm'} in Google Maps</a> : <p className="text-xs text-amber-600">Destination coordinates unavailable; directions cannot be opened.</p>}
 
                   </div>
@@ -1059,7 +1059,8 @@ export default function OperatorDashboard() {
                         </div>
                       </div>
 
-                      <p className="text-xs text-slate-500">Scheduled: {selectedJob.start_date ? new Date(selectedJob.start_date).toLocaleString() : 'Unavailable'} – {selectedJob.end_date ? new Date(selectedJob.end_date).toLocaleString() : 'Unavailable'}</p>
+                      <p className="text-xs text-slate-500">Scheduled: {selectedJob.start_date && !Number.isNaN(new Date(selectedJob.start_date).getTime()) ? new Date(selectedJob.start_date).toLocaleString() : 'Unavailable'} – {selectedJob.end_date && !Number.isNaN(new Date(selectedJob.end_date).getTime()) ? new Date(selectedJob.end_date).toLocaleString() : 'Unavailable'}</p>
+                      <BookingTimeline assignment={selectedJob} />
 
                       {/* Contacts & Addresses */}
                       <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
