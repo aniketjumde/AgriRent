@@ -50,6 +50,7 @@ def demo_access_view(request):
             account = {
                 'role': role,
                 'username': username,
+                'display_name': user.get_full_name().strip() or username if user else username,
                 'available': available,
                 'location': (user.operator_profile.service_area if role == 'Operator' and hasattr(user, 'operator_profile') else 'Pune region (demo)'),
             }

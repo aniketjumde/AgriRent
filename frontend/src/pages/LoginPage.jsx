@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
-import { Tractor, Lock, User, AlertCircle, RefreshCw, Eye, EyeOff, Search } from 'lucide-react';
+import { Tractor, Lock, User, AlertCircle, RefreshCw, Eye, EyeOff, Search, ChevronDown } from 'lucide-react';
 
 let demoAccountsRequest;
 
@@ -19,6 +19,7 @@ export default function LoginPage({ onNavigate }) {
   const [demoAccountsError, setDemoAccountsError] = useState('');
   const [demoSearch, setDemoSearch] = useState('');
   const [demoRole, setDemoRole] = useState('All');
+  const [showAllDemoAccounts, setShowAllDemoAccounts] = useState(false);
   const [demoLoggingIn, setDemoLoggingIn] = useState('');
   const demoEnabled = import.meta.env.DEV && import.meta.env.VITE_ENABLE_PUNE_DEMO === 'true';
 
@@ -55,7 +56,7 @@ export default function LoginPage({ onNavigate }) {
       .some(value => String(value || '').toLowerCase().includes(query));
     return matchesRole && matchesSearch;
   });
-  const sharedDemoPassword = demoAccounts?.find(account => account.available)?.password || '';
+  const featuredDemoAccounts = ['Farmer', 'Operator', 'Owner'].map(role => demoAccounts?.find(account => account.role === role && account.available)).filter(Boolean);
 
   const handleDemoLogin = async (account) => {
     if (!account.available || loading) return;
@@ -96,7 +97,7 @@ export default function LoginPage({ onNavigate }) {
       <div className="absolute top-[-10%] left-[-10%] w-[50%] h-[50%] rounded-full bg-emerald-500/10 blur-[100px] -z-10"></div>
       <div className="absolute bottom-[-10%] right-[-10%] w-[50%] h-[50%] rounded-full bg-amber-500/10 blur-[100px] -z-10"></div>
       
-      <div className={`w-full ${demoEnabled && demoAccounts ? 'max-w-4xl' : 'max-w-md'} glass p-8 rounded-3xl border border-slate-200/50 dark:border-slate-800/50 shadow-2xl animate-scale-up`}>
+      <div className="w-full max-w-md glass p-8 rounded-3xl border border-slate-200/50 dark:border-slate-800/50 shadow-2xl animate-scale-up">
         
         {/* Brand */}
         <div className="text-center space-y-2 mb-8">
@@ -116,7 +117,7 @@ export default function LoginPage({ onNavigate }) {
 
         {/* Simple Login Form */}
         <form onSubmit={handleSubmit} className="space-y-5" noValidate>
-          <div className={`space-y-5 ${demoEnabled && demoAccounts ? 'mx-auto w-full max-w-md' : ''}`}>
+          <div className="space-y-5">
           <div>
             <label className="block text-xs font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider mb-2">
               Username or Email Address
@@ -196,34 +197,44 @@ export default function LoginPage({ onNavigate }) {
               {demoAccountsError && <div role="status" className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">Pune demo account list is unavailable. Start the isolated Pune demo backend and confirm demo access is enabled. <span className="block mt-1">{demoAccountsError}</span></div>}
               {!demoAccounts && !demoAccountsError && <p role="status" className="mb-3 text-xs text-slate-500">Loading Pune demo accounts…</p>}
               {demoAccounts && <>
-                <div className="mb-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
-                  <label className="relative block">
-                    <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                    <input value={demoSearch} onChange={event => setDemoSearch(event.target.value)} placeholder="Search username, email, role, or Pune area" aria-label="Search demo accounts" className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-9 pr-3 text-sm dark:border-slate-700 dark:bg-slate-900" />
-                  </label>
-                  <div className="flex flex-wrap gap-1" role="group" aria-label="Filter demo accounts by role">
-                    {['All', 'Farmer', 'Owner', 'Operator', 'Admin'].map(role => <button type="button" key={role} aria-pressed={demoRole === role} onClick={() => setDemoRole(role)} className={`rounded-lg px-2.5 py-2 text-xs font-semibold ${demoRole === role ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}`}>{role}</button>)}
-                  </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {featuredDemoAccounts.map(account => (
+                    <button key={account.role} type="button" disabled={loading} onClick={() => handleDemoLogin(account)} className="min-w-0 rounded-xl border border-emerald-200 bg-emerald-50/70 px-2 py-2.5 text-center hover:border-emerald-500 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-900 dark:bg-emerald-950/30 dark:hover:bg-emerald-950/60">
+                      <span className="block truncate text-[10px] font-bold text-emerald-800 dark:text-emerald-300">{account.display_name || account.username}</span>
+                      <span className="mt-0.5 block text-[10px] text-slate-500">{demoLoggingIn === account.username ? 'Signing in…' : account.role === 'Owner' ? 'Equipment Owner' : account.role}</span>
+                    </button>
+                  ))}
                 </div>
-                <p className="mb-2 text-[11px] text-slate-500">Showing {visibleDemoAccounts.length} of {demoAccounts.length} seeded accounts.</p>
-                {sharedDemoPassword && <p className="mb-2 text-[11px] text-slate-500">Seeded account password: <code className="rounded bg-slate-100 px-1.5 py-0.5 font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200">{sharedDemoPassword}</code> · sign-in buttons use it automatically.</p>}
-                <div className="max-h-80 space-y-1.5 overflow-y-auto rounded-xl border border-slate-200 p-2 dark:border-slate-800" aria-live="polite">
-                  {visibleDemoAccounts.length ? visibleDemoAccounts.map(account => (
-                    <div key={`${account.role}-${account.username}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2.5 text-left dark:bg-slate-800/60">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          <span className="text-xs font-bold text-slate-800 dark:text-slate-100">{account.username}</span>
-                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">{account.role === 'Owner' ? 'Equipment Owner' : account.role}</span>
-                        </div>
-                        <p className="break-all text-[11px] text-slate-500">{account.available ? account.email : 'Credentials unavailable'} <span aria-hidden="true">·</span> {account.location || 'Pune region (demo)'}</p>
-                      </div>
-                      <button type="button" disabled={loading || !account.available} onClick={() => handleDemoLogin(account)} className="shrink-0 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40">
-                        {demoLoggingIn === account.username ? 'Signing in…' : account.available ? 'Sign in' : 'Unavailable'}
-                      </button>
+                <button type="button" aria-expanded={showAllDemoAccounts} onClick={() => setShowAllDemoAccounts(open => !open)} className="mt-2 inline-flex items-center gap-1 text-[10px] font-semibold text-slate-600 hover:text-emerald-700 dark:text-slate-300">
+                  <ChevronDown className={`h-3 w-3 transition-transform ${showAllDemoAccounts ? 'rotate-180' : ''}`} />
+                  {showAllDemoAccounts ? 'Hide' : 'View all'} {demoAccounts.length} demo accounts (Pune)
+                </button>
+                {showAllDemoAccounts && <div className="mt-2 space-y-2">
+                  <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
+                    <label className="relative block">
+                      <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                      <input value={demoSearch} onChange={event => setDemoSearch(event.target.value)} placeholder="Search username, email, role, or area" aria-label="Search demo accounts" className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-xs dark:border-slate-700 dark:bg-slate-900" />
+                    </label>
+                    <div className="flex flex-wrap gap-1" role="group" aria-label="Filter demo accounts by role">
+                      {['All', 'Farmer', 'Owner', 'Operator', 'Admin'].map(role => <button type="button" key={role} aria-pressed={demoRole === role} onClick={() => setDemoRole(role)} className={`rounded-lg px-2 py-1.5 text-[10px] font-semibold ${demoRole === role ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}`}>{role}</button>)}
                     </div>
-                  )) : <p className="p-5 text-center text-xs text-slate-500">No Pune demo accounts match this search.</p>}
-                </div>
-                <p className="mt-2 text-[10px] text-slate-500">Fictional seeded identities for the isolated local demo only. Account passwords are verified before quick access is enabled; existing administrators are never changed.</p>
+                  </div>
+                  <p className="text-[10px] text-slate-500">Showing {visibleDemoAccounts.length} of {demoAccounts.length} seeded accounts.</p>
+                  <div className="max-h-64 space-y-1 overflow-y-auto rounded-xl border border-slate-200 p-1.5 dark:border-slate-800" aria-live="polite">
+                    {visibleDemoAccounts.length ? visibleDemoAccounts.map(account => (
+                      <div key={`${account.role}-${account.username}`} className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-slate-800/60">
+                        <div className="min-w-0">
+                          <p className="truncate text-[11px] font-semibold text-slate-800 dark:text-slate-100">{account.display_name || account.username} <span className="font-normal text-slate-500">· {account.role === 'Owner' ? 'Owner' : account.role}</span></p>
+                          <p className="truncate text-[10px] text-slate-500">{account.available ? account.email : 'Credentials unavailable'} · {account.location || 'Pune region (demo)'}</p>
+                        </div>
+                        <button type="button" disabled={loading || !account.available} onClick={() => handleDemoLogin(account)} className="shrink-0 rounded-md bg-emerald-600 px-2.5 py-1.5 text-[10px] font-bold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40">
+                          {demoLoggingIn === account.username ? 'Signing in…' : account.available ? 'Sign in' : 'Unavailable'}
+                        </button>
+                      </div>
+                    )) : <p className="p-4 text-center text-xs text-slate-500">No Pune demo accounts match this search.</p>}
+                  </div>
+                </div>}
+                <p className="mt-2 text-[10px] text-slate-500">Fictional accounts for the isolated local demo. Sign-in buttons use only server-verified credentials.</p>
               </>}
             </section>
           )}
