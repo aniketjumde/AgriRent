@@ -107,6 +107,12 @@ export default function OperatorDashboard() {
     try {
       const res = await apiFetch('/api/operator/dashboard/');
       if (version !== dashboardVersionRef.current) return;
+      if (!res || typeof res !== 'object' || Array.isArray(res)) throw new Error('Invalid operator dashboard response.');
+      for (const key of ['active_jobs', 'upcoming_jobs']) {
+        if (res[key] != null && (!Array.isArray(res[key]) || res[key].some(job => !job || typeof job !== 'object' || Array.isArray(job)))) {
+          throw new Error(`Invalid ${key.replace('_', ' ')} data received. Please retry.`);
+        }
+      }
       setDashboardData(res);
       setProfile(res.profile);
       if (res.profile) {
@@ -1014,7 +1020,7 @@ export default function OperatorDashboard() {
                     <div className="bg-white dark:bg-slate-900 p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
                       <div className="flex items-center justify-between">
                         <span className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase border ${STATUS_LABELS[selectedJob.status]?.color}`}>
-                          {STATUS_LABELS[selectedJob.status]?.label}
+                          {STATUS_LABELS[selectedJob.status]?.label || (typeof selectedJob.status === 'string' ? selectedJob.status.replaceAll('_', ' ') : 'Status unavailable')}
                         </span>
                         <span className="text-[10px] font-bold text-slate-400">Job #{selectedJob.id} · Booking #{selectedJob.booking_id}</span>
                       </div>
@@ -1187,6 +1193,7 @@ export default function OperatorDashboard() {
                     </div>
                     <span className="text-[10px] text-slate-500">Other operators' exact locations are not shown in this view.</span>
                   </div>
+                  <p role="status" className="text-xs text-slate-500">No active assignments. Active job details will appear here.</p>
                   <div className="h-[400px] rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800">
                     <OperatorRouteMap
                       operatorLocation={{
@@ -1240,8 +1247,8 @@ export default function OperatorDashboard() {
                       <p className="text-xs text-slate-500">Farmer: <strong>{job.farmer_name}</strong> • Owner: <strong>{job.owner_name}</strong></p>
                       
                       <div className="p-3 bg-slate-50 dark:bg-slate-800/40 rounded-xl text-xs space-y-1">
-                        <p><strong>Scheduled Date:</strong> {new Date(job.start_date).toLocaleDateString()} {new Date(job.start_date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</p>
-                        <p><strong>End:</strong> {job.end_date ? new Date(job.end_date).toLocaleString() : 'Unavailable'}</p>
+                        <p><strong>Scheduled Date:</strong> {job.start_date && !Number.isNaN(new Date(job.start_date).getTime()) ? new Date(job.start_date).toLocaleString() : 'Unavailable'}</p>
+                        <p><strong>End:</strong> {job.end_date && !Number.isNaN(new Date(job.end_date).getTime()) ? new Date(job.end_date).toLocaleString() : 'Unavailable'}</p>
                         <p><strong>Booking:</strong> #{job.booking_id}</p>
                         <p><strong>Pickup:</strong> {job.pickup_address || 'Unavailable'}</p>
                         <p><strong>Destination:</strong> {job.destination_address}</p>
@@ -1249,7 +1256,7 @@ export default function OperatorDashboard() {
 
                       {job.actions?.operator_next?.reason && <p className="text-xs text-amber-700">{job.actions.operator_next.reason}</p>}
                       <div className="flex gap-2">
-                        {!['COMPLETED', 'CANCELLED'].includes(job.status) && <button
+                        {job.status === 'ACCEPTED' && <button
                           onClick={async () => {
                             dashboardVersionRef.current += 1;
                             setActionLoading(true);
@@ -1266,7 +1273,7 @@ export default function OperatorDashboard() {
                               await loadDashboardData();
                             } finally { setActionLoading(false); }
                           }}
-                          disabled={actionLoading || !job.actions?.operator_next?.allowed}
+                          disabled={actionLoading || !job.actions?.operator_next?.allowed || job.actions?.operator_next?.status !== 'TRAVELLING_TO_PICKUP'}
                           title={job.actions?.operator_next?.reason || ''}
                           className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5"
                         >
