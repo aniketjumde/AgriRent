@@ -501,8 +501,9 @@ def operator_dashboard_jobs_view(request):
     returning = Q(booking__status='Completed', status__in=['WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'])
     stale_accepted = Q(status__in=('ACCEPTED', 'REQUESTED'), booking__end_date__lte=now)
     returned_active = Q(booking__equipment_returned_at__isnull=False, status__in=OP_ACTIVE_ASSIGNMENT_STATES)
+    invalid_unstarted = Q(status__in=('REQUESTED', 'ACCEPTED')) & ~Q(booking__status__in=('Approved', 'Awaiting Dispatch'))
     review_condition = ((Q(booking__status__in=TERMINAL_BOOKING_STATUSES, status__in=OP_ACTIVE_ASSIGNMENT_STATES) & ~returning)
-                        | stale_accepted | returned_active)
+                        | stale_accepted | returned_active | invalid_unstarted)
     review_jobs = all_jobs.filter(review_condition)
     nonterminal_jobs = all_jobs.filter(~Q(booking__status__in=TERMINAL_BOOKING_STATUSES) | returning).exclude(review_condition)
     new_requests = nonterminal_jobs.filter(status='REQUESTED', booking__end_date__gt=now)
@@ -760,6 +761,62 @@ VALID_TRANSITIONS = {
     'CANCELLED': []
 }
 
+OPERATOR_NEXT_STATUS = {
+    'ACCEPTED': 'TRAVELLING_TO_PICKUP', 'TRAVELLING_TO_PICKUP': 'ARRIVED_AT_PICKUP',
+    'ARRIVED_AT_PICKUP': 'MACHINE_COLLECTED', 'MACHINE_COLLECTED': 'TRAVELLING_TO_FARM',
+    'TRAVELLING_TO_FARM': 'ARRIVED_AT_FARM', 'ARRIVED_AT_FARM': 'IN_PROGRESS',
+    'IN_PROGRESS': 'WORK_COMPLETED', 'WORK_COMPLETED': 'RETURNING_TO_PICKUP',
+    'RETURNING_TO_PICKUP': 'ARRIVED_AT_RETURN',
+}
+
+
+def operator_next_action(assignment, user):
+    """Advisory action for this assignment; transition endpoint rechecks under locks."""
+    from .booking_eligibility import travel_reason, start_reason, verified_capture
+    from .workflow_service import ALLOWED_STATUS_TRANSITIONS, ASSIGNMENT_BOOKING_STATUS
+    from .reservation_rules import outstanding_machinery
+    booking = assignment.booking
+    current = assignment.status
+    target = OPERATOR_NEXT_STATUS.get(current)
+    reason = ''
+    if current == 'ARRIVED_AT_RETURN':
+        reason = 'Waiting for the Owner to confirm machinery return.'
+    elif not target:
+        reason = 'No operator progress action is available for this assignment.'
+    elif not user or not (getattr(user, 'role', None) == 'Admin' or
+                          (getattr(user, 'role', None) == 'Operator' and assignment.operator.user_id == user.id)):
+        reason = 'Only the assigned Operator can update this job.'
+    elif booking.equipment_returned_at:
+        reason = 'The machinery was returned; this assignment needs review.'
+    elif booking.status in TERMINAL_BOOKING_STATUSES and not (booking.status == 'Completed' and target in {'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'}):
+        reason = f'Booking is {booking.status}; this assignment needs review.'
+    else:
+        booking_target = ASSIGNMENT_BOOKING_STATUS.get(target)
+        if booking_target and booking_target != booking.status and booking_target not in ALLOWED_STATUS_TRANSITIONS.get(booking.status, []):
+            reason = f'Booking is {booking.status}; this assignment needs review before continuing.'
+        elif target == 'TRAVELLING_TO_PICKUP':
+            returning = Q(booking__status='Completed', status__in=('WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'))
+            if booking.end_date <= timezone.now():
+                reason = 'This booking window has ended; contact support for reconciliation.'
+            elif assignment.operator.job_assignments.filter(
+                ~Q(booking__status__in=TERMINAL_BOOKING_STATUSES) | returning,
+                status__in=PHYSICAL_ASSIGNMENT_STATUSES, booking__equipment_returned_at__isnull=True,
+            ).exclude(pk=assignment.pk).exists():
+                reason = 'Complete your current job and return the machinery before starting another.'
+            else:
+                reason = travel_reason(booking)
+        elif target == 'MACHINE_COLLECTED':
+            if not assignment.owner_handover_confirmed_at:
+                reason = 'Waiting for the equipment owner to confirm handover.'
+            elif outstanding_machinery(booking.equipment).exclude(pk=booking.pk).exists():
+                reason = 'Another booking has not yet returned this machine.'
+        elif target == 'IN_PROGRESS':
+            reason = start_reason(booking)
+        elif target == 'WORK_COMPLETED' and not verified_capture(booking):
+            reason = 'A verified captured payment is required before service can complete.'
+    return {'status': target, 'allowed': bool(target and not reason), 'reason': reason}
+
+
 @api_view(['PATCH', 'POST'])
 @permission_classes([permissions.IsAuthenticated])
 def update_job_status_transition_view(request, pk):
@@ -806,6 +863,10 @@ def update_job_status_transition_view(request, pk):
                 return Response({'error': 'The equipment owner must confirm handover before collection.'}, status=status.HTTP_409_CONFLICT)
 
             locked_profile = OperatorProfile.objects.select_for_update().get(pk=assignment.operator_id)
+            if target_status != 'CANCELLED':
+                next_action = operator_next_action(assignment, request.user)
+                if next_action['status'] != target_status or not next_action['allowed']:
+                    return Response({'error': next_action['reason'] or 'This action is not available.'}, status=status.HTTP_409_CONFLICT)
             if target_status == 'TRAVELLING_TO_PICKUP':
                 if booking.end_date <= timezone.now():
                     return Response({'error': 'This booking window has ended; contact support for reconciliation.'}, status=status.HTTP_409_CONFLICT)

@@ -47,6 +47,8 @@ export default function OperatorDashboard() {
   const [sharingLocation, setSharingLocation] = useState(false);
   const [dashboardError, setDashboardError] = useState('');
   const [trackingError, setTrackingError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const dashboardVersionRef = useRef(0);
   const geoWatchRef = useRef(null);
   const locationPendingRef = useRef(false);
   const [rejectReason, setRejectReason] = useState('');
@@ -101,8 +103,10 @@ export default function OperatorDashboard() {
 
   // Fetch Dashboard & Profile
   const loadDashboardData = async () => {
+    const version = ++dashboardVersionRef.current;
     try {
       const res = await apiFetch('/api/operator/dashboard/');
+      if (version !== dashboardVersionRef.current) return;
       setDashboardData(res);
       setProfile(res.profile);
       if (res.profile) {
@@ -124,17 +128,18 @@ export default function OperatorDashboard() {
         return jobs.find(job => job.id === previous?.id) || jobs[0] || null;
       });
     } catch (e) {
+      if (version !== dashboardVersionRef.current) return;
       console.error("Failed to load operator dashboard:", e);
       setDashboardError(e.message || "Unable to load operator jobs. Retry.");
     } finally {
-      setLoading(false);
+      if (version === dashboardVersionRef.current) setLoading(false);
     }
   };
 
   useEffect(() => {
     loadDashboardData();
     const interval = setInterval(loadDashboardData, 12000);
-    return () => clearInterval(interval);
+    return () => { clearInterval(interval); dashboardVersionRef.current += 1; };
   }, []);
 
   // Poll the participant-authorized tracking endpoint while a job is displayed.
@@ -162,7 +167,7 @@ export default function OperatorDashboard() {
       geoWatchRef.current = null;
     };
   }, [selectedJob?.id]);
-  useEffect(() => { setSharingLocation(false); }, [selectedJob?.id]);
+  useEffect(() => { setSharingLocation(false); setActionError(''); }, [selectedJob?.id]);
 
   const stopLocationSharing = () => {
     if (geoWatchRef.current !== null) navigator.geolocation?.clearWatch(geoWatchRef.current);
@@ -260,9 +265,11 @@ export default function OperatorDashboard() {
 
   // Accept Job
   const handleAcceptJob = async (jobId) => {
+    dashboardVersionRef.current += 1;
     setActionLoading(true);
     try {
       const res = await apiFetch(`/api/operator/jobs/${jobId}/accept/`, { method: 'POST' });
+      dashboardVersionRef.current += 1;
       setSelectedJob(res);
       setActiveSection(new Date(res.start_date) > new Date() ? 'schedule' : 'active-tracking');
       await loadDashboardData();
@@ -297,6 +304,8 @@ export default function OperatorDashboard() {
   // Transition Step Status
   const handleStatusTransition = async (nextStatus, stepNote = '') => {
     if (!selectedJob) return;
+    dashboardVersionRef.current += 1;
+    setActionError('');
     setActionLoading(true);
     try {
       const res = await apiFetch(`/api/operator/jobs/${selectedJob.id}/status/`, {
@@ -306,11 +315,12 @@ export default function OperatorDashboard() {
           note: stepNote
         })
       });
+      dashboardVersionRef.current += 1;
       setSelectedJob(res);
       if (['COMPLETED', 'CANCELLED'].includes(nextStatus)) stopLocationSharing();
       await loadDashboardData();
     } catch (e) {
-      setTrackingError(e.message || 'Unable to update the job. Please try again.');
+      setActionError(e.message || 'Unable to update the job. Please try again.');
       await loadDashboardData();
     } finally {
       setActionLoading(false);
@@ -1054,12 +1064,15 @@ export default function OperatorDashboard() {
                           Execute Workflow Action
                         </h5>
 
+                        {actionError && <p role="alert" className="text-xs text-red-600">{actionError}</p>}
+                        {selectedJob.actions?.operator_next?.reason && !['ARRIVED_AT_FARM', 'ARRIVED_AT_RETURN', 'ACCEPTED'].includes(selectedJob.status) && !(selectedJob.status === 'ARRIVED_AT_PICKUP' && !selectedJob.owner_handover_confirmed_at) && <p className="text-xs text-amber-600">{selectedJob.actions.operator_next.reason}</p>}
+
                         {/* Step 1: Start Travel to Pickup */}
-                        {selectedJob.status === 'ACCEPTED' && !selectedJob.actions?.travel_to_pickup?.allowed && <p className="text-xs text-amber-600">{selectedJob.actions?.travel_to_pickup?.reason || 'Travel is not available yet.'}</p>}
-                        {selectedJob.status === 'ACCEPTED' && selectedJob.actions?.travel_to_pickup?.allowed && (
+                        {selectedJob.status === 'ACCEPTED' && !selectedJob.actions?.operator_next?.allowed && <p className="text-xs text-amber-600">{selectedJob.actions?.operator_next?.reason || 'Travel is not available yet.'}</p>}
+                        {selectedJob.status === 'ACCEPTED' && selectedJob.actions?.operator_next?.allowed && (
                           <button
                             onClick={() => handleStatusTransition('TRAVELLING_TO_PICKUP', 'Operator started driving to pickup location.')}
-                            disabled={actionLoading}
+                            disabled={actionLoading || !selectedJob.actions?.operator_next?.allowed}
                             className="w-full py-3 bg-sky-600 hover:bg-sky-700 text-white rounded-xl font-black text-xs transition-all shadow-md flex items-center justify-center gap-2"
                           >
                             <Navigation className="w-4 h-4" />
@@ -1071,7 +1084,7 @@ export default function OperatorDashboard() {
                         {selectedJob.status === 'TRAVELLING_TO_PICKUP' && (
                           <button
                             onClick={() => handleStatusTransition('ARRIVED_AT_PICKUP', 'Operator arrived at machine owner yard.')}
-                            disabled={actionLoading}
+                            disabled={actionLoading || !selectedJob.actions?.operator_next?.allowed}
                             className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-black text-xs transition-all shadow-md flex items-center justify-center gap-2"
                           >
                             <Check className="w-4 h-4" />
@@ -1084,7 +1097,7 @@ export default function OperatorDashboard() {
                         {selectedJob.status === 'ARRIVED_AT_PICKUP' && selectedJob.owner_handover_confirmed_at && (
                           <button
                             onClick={() => handleStatusTransition('MACHINE_COLLECTED', 'Machine inspected and handover completed.')}
-                            disabled={actionLoading}
+                            disabled={actionLoading || !selectedJob.actions?.operator_next?.allowed}
                             className="w-full py-3 bg-purple-600 hover:bg-purple-700 text-white rounded-xl font-black text-xs transition-all shadow-md flex items-center justify-center gap-2"
                           >
                             <CheckCircle className="w-4 h-4" />
@@ -1096,7 +1109,7 @@ export default function OperatorDashboard() {
                         {selectedJob.status === 'MACHINE_COLLECTED' && (
                           <button
                             onClick={() => handleStatusTransition('TRAVELLING_TO_FARM', 'Operator driving machinery towards farm.')}
-                            disabled={actionLoading}
+                            disabled={actionLoading || !selectedJob.actions?.operator_next?.allowed}
                             className="w-full py-3 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-black text-xs transition-all shadow-md flex items-center justify-center gap-2"
                           >
                             <Navigation className="w-4 h-4" />
@@ -1108,7 +1121,7 @@ export default function OperatorDashboard() {
                         {selectedJob.status === 'TRAVELLING_TO_FARM' && (
                           <button
                             onClick={() => handleStatusTransition('ARRIVED_AT_FARM', 'Operator reached farm coordinates.')}
-                            disabled={actionLoading}
+                            disabled={actionLoading || !selectedJob.actions?.operator_next?.allowed}
                             className="w-full py-3 bg-teal-600 hover:bg-teal-700 text-white rounded-xl font-black text-xs transition-all shadow-md flex items-center justify-center gap-2"
                           >
                             <Check className="w-4 h-4" />
@@ -1117,11 +1130,11 @@ export default function OperatorDashboard() {
                         )}
 
                         {/* Step 6: Start Work */}
-                        {selectedJob.status === 'ARRIVED_AT_FARM' && !selectedJob.actions?.start?.allowed && <p className="text-xs text-amber-600">{selectedJob.actions?.start?.reason || 'Work cannot start yet.'}</p>}
-                        {selectedJob.status === 'ARRIVED_AT_FARM' && selectedJob.actions?.start?.allowed && (
+                        {selectedJob.status === 'ARRIVED_AT_FARM' && !selectedJob.actions?.operator_next?.allowed && <p className="text-xs text-amber-600">{selectedJob.actions?.operator_next?.reason || 'Work cannot start yet.'}</p>}
+                        {selectedJob.status === 'ARRIVED_AT_FARM' && selectedJob.actions?.operator_next?.allowed && (
                           <button
                             onClick={() => handleStatusTransition('IN_PROGRESS', 'Field work and machine operation underway.')}
-                            disabled={actionLoading}
+                            disabled={actionLoading || !selectedJob.actions?.operator_next?.allowed}
                             className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-black text-xs transition-all shadow-md flex items-center justify-center gap-2"
                           >
                             <Tractor className="w-4 h-4" />
@@ -1133,7 +1146,7 @@ export default function OperatorDashboard() {
                         {selectedJob.status === 'IN_PROGRESS' && (
                           <button
                             onClick={() => handleStatusTransition('WORK_COMPLETED', 'Agricultural task completed successfully.')}
-                            disabled={actionLoading}
+                            disabled={actionLoading || !selectedJob.actions?.operator_next?.allowed}
                             className="w-full py-3 bg-green-600 hover:bg-green-700 text-white rounded-xl font-black text-xs transition-all shadow-md flex items-center justify-center gap-2"
                           >
                             <CheckCircle2 className="w-4 h-4" />
@@ -1141,8 +1154,8 @@ export default function OperatorDashboard() {
                           </button>
                         )}
 
-                        {selectedJob.status === 'WORK_COMPLETED' && <button type="button" disabled={actionLoading} onClick={() => handleStatusTransition('RETURNING_TO_PICKUP', 'Return journey started.')} className="w-full py-3 bg-blue-600 text-white rounded-xl font-bold text-xs">8. Start Return Journey</button>}
-                        {selectedJob.status === 'RETURNING_TO_PICKUP' && <button type="button" disabled={actionLoading} onClick={() => handleStatusTransition('ARRIVED_AT_RETURN', 'Arrived at original machinery pickup location.')} className="w-full py-3 bg-blue-600 text-white rounded-xl font-bold text-xs">9. Arrived at Return Location</button>}
+                        {selectedJob.status === 'WORK_COMPLETED' && <button type="button" disabled={actionLoading || !selectedJob.actions?.operator_next?.allowed} onClick={() => handleStatusTransition('RETURNING_TO_PICKUP', 'Return journey started.')} className="w-full py-3 bg-blue-600 text-white rounded-xl font-bold text-xs">8. Start Return Journey</button>}
+                        {selectedJob.status === 'RETURNING_TO_PICKUP' && <button type="button" disabled={actionLoading || !selectedJob.actions?.operator_next?.allowed} onClick={() => handleStatusTransition('ARRIVED_AT_RETURN', 'Arrived at original machinery pickup location.')} className="w-full py-3 bg-blue-600 text-white rounded-xl font-bold text-xs">9. Arrived at Return Location</button>}
                         {selectedJob.status === 'ARRIVED_AT_RETURN' && <p className="text-xs text-amber-700" role="status">Waiting for the Owner to confirm machinery return.</p>}
 
                         <button
@@ -1234,14 +1247,17 @@ export default function OperatorDashboard() {
                         <p><strong>Destination:</strong> {job.destination_address}</p>
                       </div>
 
+                      {job.actions?.operator_next?.reason && <p className="text-xs text-amber-700">{job.actions.operator_next.reason}</p>}
                       <div className="flex gap-2">
                         {!['COMPLETED', 'CANCELLED'].includes(job.status) && <button
                           onClick={async () => {
+                            dashboardVersionRef.current += 1;
                             setActionLoading(true);
                             try {
                               const result = await apiFetch(`/api/operator/jobs/${job.id}/status/`, {
                                 method: 'PATCH', body: JSON.stringify({ status: 'TRAVELLING_TO_PICKUP' })
                               });
+                              dashboardVersionRef.current += 1;
                               setSelectedJob(result);
                               setActiveSection('active-tracking');
                               await loadDashboardData();
@@ -1250,8 +1266,8 @@ export default function OperatorDashboard() {
                               await loadDashboardData();
                             } finally { setActionLoading(false); }
                           }}
-                          disabled={actionLoading || !job.actions?.travel_to_pickup?.allowed}
-                          title={job.actions?.travel_to_pickup?.reason || ''}
+                          disabled={actionLoading || !job.actions?.operator_next?.allowed}
+                          title={job.actions?.operator_next?.reason || ''}
                           className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5"
                         >
                           <Navigation className="w-4 h-4" /> Start travelling to pickup

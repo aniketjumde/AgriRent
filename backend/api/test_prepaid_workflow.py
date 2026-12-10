@@ -288,6 +288,10 @@ class PrepaidWorkflowTests(TestCase):
                         self.client.force_authenticate(self.owner)
                         self.assertEqual(self.client.post(f'/api/operator/jobs/{job.id}/confirm-handover/').status_code, 200)
                         self.client.force_authenticate(self.operator)
+                    before_data = self.client.get('/api/operator/dashboard/').data
+                    current = next(item for item in before_data['active_jobs'] + before_data['upcoming_jobs'] if item['id'] == job.id)
+                    self.assertEqual(current['actions']['operator_next']['status'], milestone)
+                    self.assertTrue(current['actions']['operator_next']['allowed'], current['actions']['operator_next'])
                     before = {user.id: Notification.objects.filter(user=user).count() for user in (self.farmer, self.owner)}
                     response = self.client.patch(f'/api/operator/jobs/{job.id}/status/', {'status': milestone}, format='json')
                     self.assertEqual(response.status_code, 200, response.data)

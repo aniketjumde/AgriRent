@@ -173,6 +173,10 @@ class OperatorDashboardTrackingTests(TestCase):
         data = self.client.get('/api/operator/dashboard/').data
         self.assertEqual(data['profile']['current_work_status'], 'On Job')
         self.assertEqual([j['id'] for j in data['active_jobs']], [current.id])
+        action = data['upcoming_jobs'][0]['actions']['operator_next']
+        self.assertEqual(action['status'], 'TRAVELLING_TO_PICKUP')
+        self.assertFalse(action['allowed'])
+        self.assertIn('return the machinery', action['reason'])
         blocked = self.client.patch(f'/api/operator/jobs/{future.id}/status/', {'status': 'TRAVELLING_TO_PICKUP'}, format='json')
         self.assertEqual(blocked.status_code, 409, blocked.data)
         future.refresh_from_db()
@@ -195,3 +199,16 @@ class OperatorDashboardTrackingTests(TestCase):
         self.assertEqual(data['summary']['total_jobs_completed'], 1)
         self.assertEqual(data['profile']['total_jobs_completed'], 1)
         self.assertEqual(data['profile']['current_work_status'], 'On Job')
+
+    def test_offer_for_booking_already_in_progress_requires_review(self):
+        job = self.job('REQUESTED', timezone.now() + timedelta(days=1))
+        job.booking.status = 'In Progress'
+        job.booking.save(update_fields=['status'])
+        self.client.force_authenticate(self.operator)
+        data = self.client.get('/api/operator/dashboard/').data
+        self.assertNotIn(job.id, [item['id'] for item in data['new_requests']])
+        review = next(item for item in data['review_jobs'] if item['id'] == job.id)
+        self.assertTrue(review['needs_reconciliation'])
+        self.assertEqual(self.client.post(f'/api/operator/jobs/{job.id}/accept/').status_code, 409)
+        job.refresh_from_db()
+        self.assertEqual(job.status, 'REQUESTED')

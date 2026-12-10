@@ -280,14 +280,17 @@ class OperatorJobAssignmentSerializer(serializers.ModelSerializer):
 
     def get_actions(self, obj):
         from .booking_eligibility import booking_actions
-        return booking_actions(obj.booking, getattr(self.context.get('request'), 'user', None))
+        from .operator_views import operator_next_action
+        user = getattr(self.context.get('request'), 'user', None)
+        return {**booking_actions(obj.booking, user), 'operator_next': operator_next_action(obj, user)}
 
     def get_needs_reconciliation(self, obj):
         from .workflow_service import ACTIVE_ASSIGNMENT_STATUSES, TERMINAL_BOOKING_STATUSES
         from django.utils import timezone
         if obj.status not in ACTIVE_ASSIGNMENT_STATUSES:
             return False
-        if obj.booking.equipment_returned_at or (obj.status in {'ACCEPTED', 'REQUESTED'} and obj.booking.end_date <= timezone.now()):
+        if obj.booking.equipment_returned_at or (obj.status in {'ACCEPTED', 'REQUESTED'} and
+                (obj.booking.end_date <= timezone.now() or obj.booking.status not in {'Approved', 'Awaiting Dispatch'})):
             return True
         return obj.booking.status in TERMINAL_BOOKING_STATUSES and not (obj.booking.status == 'Completed' and obj.status in {'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'})
 

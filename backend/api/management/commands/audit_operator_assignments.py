@@ -30,8 +30,9 @@ class Command(BaseCommand):
         terminal = Q(booking__status__in=TERMINAL_BOOKING_STATUSES) & ~Q(booking__status='Completed', status__in=returning_states)
         stale = Q(status__in=['REQUESTED', 'ACCEPTED'], booking__end_date__lte=timezone.now())
         returned = Q(booking__equipment_returned_at__isnull=False)
+        invalid_unstarted = Q(status__in=['REQUESTED', 'ACCEPTED']) & ~Q(booking__status__in=['Approved', 'Awaiting Dispatch'])
         pairs = list(OperatorJobAssignment.objects.using(db).filter(
-            terminal | stale | returned, status__in=ACTIVE_ASSIGNMENT_STATUSES,
+            terminal | stale | returned | invalid_unstarted, status__in=ACTIVE_ASSIGNMENT_STATUSES,
         ).order_by('booking_id', 'pk').values_list('booking_id', 'pk'))
         changed = 0
         for booking_id, assignment_id in pairs:
@@ -44,7 +45,8 @@ class Command(BaseCommand):
                 terminal_mismatch = booking.status in TERMINAL_BOOKING_STATUSES and not active_return
                 stale_unstarted = assignment.status in {'REQUESTED', 'ACCEPTED'} and booking.end_date <= timezone.now()
                 returned_mismatch = bool(booking.equipment_returned_at)
-                if not (terminal_mismatch or stale_unstarted or returned_mismatch):
+                invalid_unstarted = assignment.status in {'REQUESTED', 'ACCEPTED'} and booking.status not in {'Approved', 'Awaiting Dispatch'}
+                if not (terminal_mismatch or stale_unstarted or returned_mismatch or invalid_unstarted):
                     continue
                 explicit_resolution = reviewed_id == assignment.pk and booking.status in {'Completed', 'Closed'} and not active_return
                 safe_cancel = (booking.status in {'Cancelled', 'Rejected'}
