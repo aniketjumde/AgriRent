@@ -152,6 +152,7 @@ class EquipmentSerializer(serializers.ModelSerializer):
     owner_reliability = serializers.FloatField(source='owner.reliability_score', read_only=True)
     reviews = ReviewSerializer(many=True, read_only=True)
     average_rating = serializers.SerializerMethodField()
+    current_availability_status = serializers.SerializerMethodField()
 
     class Meta:
         model = Equipment
@@ -160,9 +161,16 @@ class EquipmentSerializer(serializers.ModelSerializer):
             'location_latitude', 'location_longitude', 'address', 'owner',
             'owner_name', 'owner_reliability',
             'image_url', 'is_available', 'is_verified', 'approval_status', 'rejection_reason',
-            'created_at', 'reviews', 'average_rating', 'fuel_efficiency'
+            'created_at', 'reviews', 'average_rating', 'fuel_efficiency', 'current_availability_status'
         )
         read_only_fields = ('owner', 'is_verified', 'approval_status', 'rejection_reason')
+
+    def get_current_availability_status(self, obj):
+        # Current status is separate from a requested future schedule.
+        from datetime import timedelta
+        from .reservation_rules import availability
+        now = timezone.now()
+        return availability(obj, now, now + timedelta(seconds=1))
 
     def validate_location_latitude(self, value):
         if not value.is_finite() or not -90 <= value <= 90:

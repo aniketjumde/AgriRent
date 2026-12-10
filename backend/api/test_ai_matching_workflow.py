@@ -115,6 +115,17 @@ class AIMatchingAndWorkflowTests(TestCase):
         self.assertIn(self.equipment.id, equip_ids)
         self.assertNotIn(self.maintenance_equipment.id, equip_ids)
 
+    def test_recommendation_preserves_operator_request(self):
+        start = timezone.now() + timedelta(days=2)
+        for requested in (True, False):
+            result = find_and_rank_equipment_and_operators(
+                farming_operation='Land Preparation', farmer_lat=18.5204, farmer_lng=73.8567,
+                start_date_str=start.isoformat(), end_date_str=(start+timedelta(hours=4)).isoformat(),
+                requires_operator=requested)
+            recommendation = next(r for r in result['recommendations'] if r['equipment']['id'] == self.equipment.id)
+            self.assertEqual(recommendation['requires_operator'], requested)
+            self.assertEqual(recommendation['estimated_costs']['operator_charges'] > 0, requested)
+
     def test_schedule_conflict_detection(self):
         """Test 3: Overlapping booking excludes equipment from schedule matching."""
         now = timezone.now()

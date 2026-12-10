@@ -113,7 +113,8 @@ def nearby_equipment_view(request):
 
     season_name = get_farming_season(start_date)
     preview_start = start_date or timezone.now()
-    preview_end = end_date or (preview_start + timedelta(hours=4))
+    # Without a selected schedule, filters and badges describe the current instant.
+    preview_end = end_date or (preview_start + timedelta(seconds=1))
 
     for eq in queryset:
         dist = haversine_distance(farmer_lat, farmer_lng, eq.location_latitude, eq.location_longitude)

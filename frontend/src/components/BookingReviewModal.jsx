@@ -13,7 +13,6 @@ export default function BookingReviewModal({
   farmLocation
 }) {
   const equipment = matchData?.equipment;
-  const operator = matchData?.operator;
   const match_metrics = matchData?.match_metrics;
   const estimated_costs = matchData?.estimated_costs;
   const distance_km = matchData?.distance_km;
@@ -22,7 +21,8 @@ export default function BookingReviewModal({
   const farming_operation = matchData?.farming_operation;
   const duration_hours = matchData?.duration_hours;
   const acreage = matchData?.acreage;
-  const requiresOperator = Boolean(operator?.operator_id);
+  const [requiresOperator, setRequiresOperator] = useState(false);
+  useEffect(() => { if (isOpen) setRequiresOperator(Boolean(matchData?.requires_operator)); }, [isOpen, matchData]);
 
   const [deliveryOption, setDeliveryOption] = useState('Pickup');
   const [insuranceOptIn, setInsuranceOptIn] = useState(false);
@@ -218,22 +218,13 @@ export default function BookingReviewModal({
           <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 space-y-2">
             <h3 className="font-extrabold text-slate-900 dark:text-white text-sm flex items-center gap-2">
               <UserCheck className="w-4 h-4 text-blue-600" />
-              Suggested Operator
+              Operator dispatch
             </h3>
-            {operator && operator.operator_id ? (
-              <div className="space-y-1 text-xs">
-                <div className="flex justify-between">
-                  <span className="font-bold text-slate-800 dark:text-white">{operator.full_name}</span>
-                  <span className="text-blue-600 font-bold">₹{operator.hourly_rate}/hr</span>
-                </div>
-                <div className="text-slate-500">
-                  Experience: <strong>{operator.experience_years} Years</strong> | Supported: {operator.supported_machinery?.join(', ')}
-                </div>
-                <div className="text-emerald-600 font-medium">✓ Verified operator suggestion. The nearest eligible operator at approval will receive the offer and must accept.</div>
-              </div>
-            ) : (
-              <p className="text-slate-400 italic">Self-drive reservation (No dedicated operator requested or available in radius).</p>
-            )}
+            <label className="flex items-center gap-2 text-xs">
+              <input type="checkbox" checked={requiresOperator} onChange={e => setRequiresOperator(e.target.checked)} />
+              Request a trained operator
+            </label>
+            <p className="text-xs text-slate-500">{requiresOperator ? 'After full payment and Owner approval, the nearest eligible operator is offered the job automatically and must accept. Dispatch retries if none is available.' : 'Self-drive reservation.'}</p>
           </div>
 
           {/* Schedule & Fulfillment Preferences */}
@@ -347,7 +338,7 @@ export default function BookingReviewModal({
               className="w-4 h-4 mt-0.5 text-emerald-600 rounded"
             />
             <span className="text-[11px] text-slate-500 leading-tight">
-              I reviewed and accept this exact server-calculated total of ₹{finalTotal} for the displayed schedule. A changed or expired quote requires my review again. This submits a request for Owner approval; it does not collect payment or confirm insurance coverage, and operator assignment depends on dispatch availability.
+              I reviewed and accept this exact server-calculated total of ₹{finalTotal} for the displayed schedule. A changed or expired quote requires my review again. This temporarily reserves the slot; full payment is required before Owner approval. It does not collect payment or confirm insurance coverage, and operator assignment depends on dispatch availability.
             </span>
           </label>
         </div>
