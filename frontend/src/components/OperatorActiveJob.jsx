@@ -236,7 +236,7 @@ export default function OperatorActiveJob({ onChanged }) {
               </div>
               <div className="grid gap-2 text-sm sm:grid-cols-2">
                 <p><b>Booking ID:</b> #{bookingId}</p><p><b>Assignment ID:</b> #{assignmentId}</p>
-                <p><b>Scheduled:</b> {dateText(job.start_date)}</p><p><b>Duration:</b> {durationText(job.start_date, job.end_date)}</p>
+                <p><b>Planned start:</b> {dateText(job.start_date)}</p><p><b>Planned duration:</b> {durationText(job.start_date, job.end_date)}</p>
               </div>
               <div className="grid gap-4 border-t pt-4 text-sm sm:grid-cols-2">
                 <ContactCard title="Machinery owner" name={job.owner_name} phone={job.owner_phone} address={job.pickup_address} />
@@ -246,6 +246,7 @@ export default function OperatorActiveJob({ onChanged }) {
                 {actionLabel ? <button type="button" disabled={busy} onClick={advanceJob} className="inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-5 py-3 font-bold text-white hover:bg-emerald-800 disabled:cursor-wait disabled:opacity-60">{busy ? <RefreshCw className="h-4 w-4 animate-spin" /> : <ArrowRight className="h-4 w-4" />}{busy ? 'Updating job…' : actionLabel}</button> : <p role="status" className="rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">{action?.reason || (job.status === 'ARRIVED_AT_RETURN' ? 'Waiting for the Owner to confirm machinery return.' : 'No operator action is currently permitted.')}</p>}
                 <button type="button" onClick={() => void loadChat()} className="inline-flex items-center gap-2 rounded-xl border border-emerald-700 px-4 py-3 font-semibold text-emerald-800 hover:bg-emerald-50 dark:text-emerald-300"><MessageCircle className="h-4 w-4" /> Message Farmer &amp; Owner</button>
               </div>
+              {job.status === 'ARRIVED_AT_FARM' && <p className="text-sm text-slate-500">The scheduled time is a planning reference. Start work when the server-authorized action is available.</p>}
               {job.status === 'ARRIVED_AT_PICKUP' && !job.owner_handover_confirmed_at && <p role="status" className="text-sm text-amber-800">The Owner must confirm machinery handover before you can collect it.</p>}
             </div>
           </div>

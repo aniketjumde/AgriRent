@@ -274,8 +274,9 @@ def sync_booking_status_from_assignment(assignment, target_status, actor_user):
         from .booking_eligibility import verified_capture
         if not verified_capture(booking):
             raise BookingTransitionError('A verified captured payment is required before service can start.')
-        now = timezone.now()
-        if booking.start_date >= booking.end_date or not booking.start_date <= now < booking.end_date:
+        if booking.start_date >= booking.end_date:
+            raise BookingTransitionError('The booking schedule is invalid; contact support.')
+        if not booking.requires_operator and not booking.start_date <= timezone.now() < booking.end_date:
             raise BookingTransitionError('Service can start only during the booked time window.')
     if next_status == 'Completed' and not _has_verified_capture(booking):
         raise BookingTransitionError('A verified captured payment is required before service can complete.')

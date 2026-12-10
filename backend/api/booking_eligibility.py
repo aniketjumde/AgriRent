@@ -46,8 +46,11 @@ def start_reason(booking):
         return 'Service can start after arrival at the farm.'
     if not verified_capture(booking):
         return 'A verified captured payment is required before service can start.'
-    now = timezone.now()
-    if booking.start_date >= booking.end_date or not booking.start_date <= now < booking.end_date:
+    if booking.start_date >= booking.end_date:
+        return 'The booking schedule is invalid; contact support.'
+    # An operator who has already arrived may perform the work early or late.
+    # The scheduled window remains authoritative for equipment-only bookings.
+    if not booking.requires_operator and not booking.start_date <= timezone.now() < booking.end_date:
         return 'Service can start only during the booked time window.'
     if booking.requires_operator and (not booking.operator_assigned_id or not booking.operator_assignments.filter(
         operator__user_id=booking.operator_assigned_id, status='ARRIVED_AT_FARM'

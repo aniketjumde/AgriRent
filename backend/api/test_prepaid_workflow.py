@@ -109,6 +109,98 @@ class PrepaidWorkflowTests(TestCase):
         self.assertEqual(returned.data['status'], 'Closed')
         self.assertEqual(returned.data['work_duration_seconds'], 3540)
 
+    def _exercise_flexible_work_window(self, *, late):
+        booking = self.reserve()
+        self.pay(booking)
+        self.client.force_authenticate(self.owner)
+        approved = self.client.patch(f'/api/bookings/{booking.id}/status/', {'status': 'Approved'}, format='json')
+        self.assertEqual(approved.status_code, 200, approved.data)
+        assignment = OperatorJobAssignment.objects.get(booking=booking, status='REQUESTED')
+        self.client.force_authenticate(self.operator)
+        self.assertEqual(self.client.post(f'/api/operator/jobs/{assignment.id}/accept/').status_code, 200)
+        for target in ('TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP'):
+            response = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status': target}, format='json')
+            self.assertEqual(response.status_code, 200, response.data)
+        denied = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status': 'MACHINE_COLLECTED'}, format='json')
+        self.assertEqual(denied.status_code, 409)
+        self.client.force_authenticate(self.owner)
+        self.assertEqual(self.client.post(f'/api/operator/jobs/{assignment.id}/confirm-handover/').status_code, 200)
+        self.client.force_authenticate(self.operator)
+        for target in ('MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM'):
+            response = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status': target}, format='json')
+            self.assertEqual(response.status_code, 200, response.data)
+        actual_start = timezone.now()
+        if late:
+            booking.start_date = actual_start - timedelta(hours=5)
+            booking.end_date = actual_start - timedelta(hours=3)
+            booking.save(update_fields=['start_date', 'end_date'])
+        else:
+            self.assertGreater(booking.start_date, actual_start)
+        # Advisory UI permission and enforced endpoint must agree outside the window.
+        data = self.client.get('/api/operator/dashboard/').data
+        item = next(job for job in data['active_jobs'] if job['id'] == assignment.id)
+        self.assertEqual(item['actions']['operator_next']['status'], 'IN_PROGRESS')
+        self.assertTrue(item['actions']['operator_next']['allowed'], item['actions']['operator_next'])
+        self.client.force_authenticate(self.farmer)
+        denied = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status': 'IN_PROGRESS'}, format='json')
+        self.assertEqual(denied.status_code, 403)
+        self.client.force_authenticate(self.operator)
+        with patch('django.utils.timezone.now', return_value=actual_start):
+            response = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status': 'IN_PROGRESS'}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        booking.refresh_from_db(); assignment.refresh_from_db()
+        self.assertEqual(booking.work_started_at, actual_start)
+        self.assertEqual(assignment.work_started_at, actual_start)
+        from api.reservation_rules import conflicting_reservations
+        self.assertTrue(conflicting_reservations(self.equipment, actual_start+timedelta(hours=1), actual_start+timedelta(hours=2)).filter(pk=booking.pk).exists())
+        actual_finish = actual_start + timedelta(minutes=37)
+        with patch('django.utils.timezone.now', return_value=actual_finish):
+            response = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status': 'WORK_COMPLETED'}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        booking.refresh_from_db(); assignment.refresh_from_db()
+        self.assertEqual(booking.work_completed_at, actual_finish)
+        self.assertEqual(assignment.completed_at, actual_finish)
+        self.assertEqual(response.data['work_duration_seconds'], 2220)
+        self.client.force_authenticate(self.owner)
+        self.assertEqual(self.client.post(f'/api/bookings/{booking.id}/confirm-return/').status_code, 409)
+        self.client.force_authenticate(self.operator)
+        for target in ('RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'):
+            response = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status': target}, format='json')
+            self.assertEqual(response.status_code, 200, response.data)
+        self.client.force_authenticate(self.owner)
+        returned = self.client.post(f'/api/bookings/{booking.id}/confirm-return/')
+        self.assertEqual(returned.status_code, 200, returned.data)
+        self.assertEqual(returned.data['work_duration_seconds'], 2220)
+        self.assertEqual(returned.data['status'], 'Completed')  # Farmer verification is independent of return.
+        assignment.refresh_from_db()
+        self.assertEqual(assignment.status, 'COMPLETED')
+        self.client.force_authenticate(self.farmer)
+        self.assertEqual(self.client.post(f'/api/bookings/{booking.id}/verify-service/').data['status'], 'Closed')
+
+    def test_operator_start_still_requires_capture_and_arrival(self):
+        booking = Booking.objects.create(farmer=self.farmer, equipment=self.equipment,
+            start_date=self.start, end_date=self.start+timedelta(hours=2), total_cost=500,
+            status='Arrived', requires_operator=True, operator_assigned=self.operator)
+        assignment = OperatorJobAssignment.objects.create(booking=booking, operator=self.profile,
+            status='ARRIVED_AT_FARM', owner_handover_confirmed_at=timezone.now())
+        self.client.force_authenticate(self.operator)
+        dashboard = self.client.get('/api/operator/dashboard/').data
+        job = next(item for item in dashboard['active_jobs'] if item['id'] == assignment.id)
+        self.assertFalse(job['actions']['operator_next']['allowed'])
+        self.assertIn('verified captured payment', job['actions']['operator_next']['reason'])
+        denied = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status': 'IN_PROGRESS'}, format='json')
+        self.assertEqual(denied.status_code, 409, denied.data)
+        assignment.status = 'TRAVELLING_TO_FARM'
+        assignment.save(update_fields=['status'])
+        denied = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status': 'IN_PROGRESS'}, format='json')
+        self.assertEqual(denied.status_code, 400, denied.data)
+
+    def test_operator_can_start_before_scheduled_window_and_return(self):
+        self._exercise_flexible_work_window(late=False)
+
+    def test_operator_can_start_after_scheduled_window_and_return(self):
+        self._exercise_flexible_work_window(late=True)
+
     def test_return_before_farmer_verification_and_duplicate_requests(self):
         booking = self.reserve()
         self.pay(booking)
