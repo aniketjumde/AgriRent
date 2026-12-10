@@ -33,9 +33,12 @@ export default function OperatorActiveJob({ onChanged }) {
     pending.current.add(version);
     try {
       const data = await api.current('/api/operator/dashboard/');
-      if (!Array.isArray(data?.active_jobs) || !Array.isArray(data?.upcoming_jobs)) throw new Error('Invalid assignment response.');
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('The server returned an invalid operator dashboard response.');
       if (!mounted.current || version !== generation.current) return;
-      const unique = new Map([...data.active_jobs, ...data.upcoming_jobs].filter(j => ACTIVE.has(j.status) && !j.needs_reconciliation).map(j => [j.id, j]));
+      // Support both the current API shape and legacy responses that expose only ongoing_jobs.
+      const activeJobs = Array.isArray(data.active_jobs) ? data.active_jobs : (Array.isArray(data.ongoing_jobs) ? data.ongoing_jobs : []);
+      const upcomingJobs = Array.isArray(data.upcoming_jobs) ? data.upcoming_jobs : [];
+      const unique = new Map([...activeJobs, ...upcomingJobs].filter(j => j && ACTIVE.has(j.status) && !j.needs_reconciliation).map(j => [j.id, j]));
       const next = [...unique.values()];
       setJobs(next);
       setSelectedId(id => next.some(j => j.id === id) ? id : (next[0]?.id ?? null));
