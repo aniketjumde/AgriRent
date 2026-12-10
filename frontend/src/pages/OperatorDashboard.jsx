@@ -106,7 +106,7 @@ export default function OperatorDashboard() {
           full_name: res.profile.full_name || user?.username || '',
           phone: res.profile.phone || user?.phone_number || '',
           experience_years: res.profile.experience_years || 3,
-          service_area: res.profile.service_area || 'Coimbatore Rural',
+          service_area: res.profile.service_area || '',
           service_radius_km: res.profile.service_radius_km || 25,
           hourly_compensation_rate: res.profile.hourly_compensation_rate || 250,
           skills: Array.isArray(res.profile.skills) ? res.profile.skills.join(', ') : '',
@@ -440,7 +440,7 @@ export default function OperatorDashboard() {
               </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-2">
-              <span>{profile?.service_area || 'Coimbatore & Surrounding Taluks'}</span>
+              <span>{profile?.service_area || 'Not specified'}</span>
               <span>•</span>
               <span>Radius: <strong>{profile?.service_radius_km || 25} km</strong></span>
               <span>•</span>

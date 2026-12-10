@@ -43,7 +43,7 @@ class OperatorProfile(models.Model):
     experience_years = models.PositiveIntegerField(default=3)
     skills = models.JSONField(default=list, blank=True) # list of skills: ['Deep Plowing', 'Paddy Harvesting', 'Laser Leveling']
     supported_machinery = models.JSONField(default=list, blank=True) # ['Tractor', 'Harvester', 'Rotavator']
-    service_area = models.CharField(max_length=150, default='Coimbatore & Surrounding Taluks')
+    service_area = models.CharField(max_length=150, blank=True, default='')
     service_radius_km = models.FloatField(default=25.0)
     # Coordinates are absent until the Operator explicitly reports a browser GPS fix.
     current_latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True, default=None)
@@ -52,10 +52,11 @@ class OperatorProfile(models.Model):
     is_available = models.BooleanField(default=False)
     is_online = models.BooleanField(default=False)
     last_seen_at = models.DateTimeField(auto_now=True)
+    location_updated_at = models.DateTimeField(null=True, blank=True, default=None)
     current_work_status = models.CharField(max_length=50, default='Offline') # Available, On Job, Offline
     verification_status = models.CharField(max_length=20, choices=VERIFICATION_CHOICES, default='Pending')
     verification_notes = models.TextField(blank=True, default='')
-    license_number = models.CharField(max_length=50, blank=True, default='DL-TN-37-20210048')
+    license_number = models.CharField(max_length=50, blank=True, default='')
     document_url = models.TextField(blank=True, default='') # link/base64 to driving license / operator certificate
     hourly_compensation_rate = models.DecimalField(max_digits=8, decimal_places=2, default=250.00)
     total_jobs_completed = models.PositiveIntegerField(default=0)

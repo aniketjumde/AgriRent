@@ -1,3 +1,4 @@
+from django.utils import timezone as gps_test_timezone
 from datetime import timedelta
 from unittest.mock import patch
 from django.test import TestCase, override_settings
@@ -24,7 +25,7 @@ class OperatorDispatchRetryTests(TestCase):
 
     def profile(self, name, latitude, **kwargs):
         user = User.objects.create_user(username=name, email=name+'@test.invalid', role='Operator')
-        defaults = dict(verification_status='Verified', is_online=True, is_available=True,
+        defaults = dict(verification_status='Verified', is_online=True, location_updated_at=gps_test_timezone.now(), is_available=True,
             current_latitude=latitude, current_longitude=73.8, supported_machinery=['Tractor'], service_radius_km=35)
         defaults.update(kwargs)
         return OperatorProfile.objects.create(user=user, **defaults)

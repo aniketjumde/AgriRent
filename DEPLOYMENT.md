@@ -43,7 +43,8 @@ AgriRent is structured into two main components:
    ```
 5. Seed demo accounts (optional):
    ```bash
-   python seed_demo_accounts.py
+   AGRIRENT_USE_DEMO_DB=1 DEBUG=True python manage.py migrate
+   AGRIRENT_USE_DEMO_DB=1 DEBUG=True python manage.py reset_seed_pune_demo --confirm-reset-demo  # destructive: isolated demo DB only; see DEMO_ACCOUNTS_GUIDE.md
    ```
 6. Start the Django development server:
    ```bash

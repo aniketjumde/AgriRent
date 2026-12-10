@@ -90,7 +90,7 @@ def parse_voice_text(text):
     # 3. Extract Location
     # Common locations in South India/Tamil Nadu and standard cities
     locations = [
-        "coimbatore", "salem", "pollachi", "madurai", "chennai", "trichy", "thanjavur",
+        "pune", "baramati", "shirur", "coimbatore", "salem", "pollachi", "madurai", "chennai", "trichy", "thanjavur",
         "erode", "tiruppur", "karur", "dindigul", "ooty", "namakkal", "dharmapuri", 
         "salem", "theni", "vellore", "kanyakumari", "delhi", "mumbai", "bengaluru"
     ]
@@ -100,9 +100,7 @@ def parse_voice_text(text):
             extracted_location = loc.capitalize()
             break
             
-    # Fallback default location if not specified
-    if not extracted_location:
-        extracted_location = "Coimbatore"
+    # No location is assumed when the user did not say one.
         
     return {
         "equipment_type": extracted_equipment,

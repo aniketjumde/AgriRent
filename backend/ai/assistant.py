@@ -60,7 +60,7 @@ RESPONSES = {
         "price_info": "The estimated rate for a **{equipment}** is:\n- Min: ₹{min_p}/hr\n- Recommended: ₹{rec_p}/hr\n- Max: ₹{max_p}/hr\nBased on high demand seasons.",
         "search_result": "I found these available equipment listings near {location}: {listings}. You can book them directly from your dashboard!",
         "not_found_listings": "I couldn't find any active listings in {location} right now, but you can request a booking and we'll notify nearby owners.",
-        "fallback": "I'm here to help you find equipment, get price estimates, or get crop recommendations. Try asking: 'Which machine is best for paddy harvesting?' or 'What is the rent for a tractor in Coimbatore?'"
+        "fallback": "I'm here to help you find equipment, get price estimates, or get crop recommendations. Try asking: 'Which machine is best for paddy harvesting?' or 'What is the rent for a tractor near Pune?'"
     },
     "ta": {
         "greeting": "வணக்கம்! நான் அக்ரிரென்ட் AI உதவியாளர். உங்களுக்கு இன்று நான் எவ்வாறு உதவ வேண்டும்?",

@@ -71,7 +71,7 @@ export default function OwnerDashboard() {
   const [category, setCategory] = useState('Tractor');
   const [description, setDescription] = useState('');
   const [price, setPrice] = useState(600);
-  const [address, setAddress] = useState('Coimbatore, Tamil Nadu');
+  const [address, setAddress] = useState('');
   const [imageUrl, setImageUrl] = useState('');
   const [isSubmitLoading, setIsSubmitLoading] = useState(false);
 
@@ -192,7 +192,7 @@ export default function OwnerDashboard() {
     setCategory('Tractor');
     setDescription('');
     setPrice(600);
-    setAddress('Coimbatore, Tamil Nadu');
+    setAddress('');
     setImageUrl('');
     setShowAddModal(true);
   };
@@ -1250,7 +1250,7 @@ export default function OwnerDashboard() {
                   required
                   value={address}
                   onChange={(e) => setAddress(e.target.value)}
-                  placeholder="e.g. Pollachi Road, Coimbatore"
+                  placeholder="e.g. Pune, Maharashtra"
                   className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-100 focus:outline-none"
                 />
               </div>

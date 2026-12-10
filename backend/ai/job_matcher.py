@@ -1,5 +1,6 @@
 """Date-specific nearest-neighbour operator eligibility and ranking."""
 import math
+from datetime import timedelta
 from django.conf import settings
 from django.db.models import Q
 from django.utils import timezone
@@ -34,10 +35,16 @@ def category_supported(profile, category):
     return isinstance(supported, list) and any(isinstance(item, str) and item.strip().casefold() == str(category).strip().casefold() for item in supported)
 
 
+def location_is_fresh(profile):
+    now = timezone.now()
+    timestamp = profile.location_updated_at
+    return bool(timestamp and now - timedelta(minutes=15) <= timestamp <= now)
+
+
 def operator_eligible(profile, booking):
     if not (profile.verification_status == 'Verified' and profile.is_online and profile.is_available
             and profile.user.is_active and profile.user.role == 'Operator'
-            and category_supported(profile, booking.equipment.category)):
+            and category_supported(profile, booking.equipment.category) and location_is_fresh(profile)):
         return False
     pickup = haversine_distance(profile.current_latitude, profile.current_longitude,
                                 booking.equipment.location_latitude, booking.equipment.location_longitude)

@@ -55,7 +55,7 @@ const translations = {
     endBooking: "End Date & Time",
     submitting: "Submitting...",
     voiceBookingTitle: "Voice-Based Booking",
-    voiceBookingDesc: "Hold the button and speak in Tamil or English. (e.g. 'Naalaiku tractor venum Coimbatore-la')",
+    voiceBookingDesc: "Hold the button and speak in Tamil or English. (e.g. 'Naalaiku tractor venum Pune-la')",
     recommendationTitle: "AI Suitability Advisor",
     recommendationDesc: "Enter details to receive tailored machinery recommendations.",
     cropType: "Crop Type",

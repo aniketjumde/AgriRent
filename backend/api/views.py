@@ -798,8 +798,8 @@ def ai_predict_price_view(request):
     equipment_type = request.data.get('equipment_type')
     demand = request.data.get('demand')
     season = request.data.get('season')
-    latitude = request.data.get('latitude', 11.0168)
-    longitude = request.data.get('longitude', 76.9558)
+    latitude = request.data.get('latitude')
+    longitude = request.data.get('longitude')
     
     if not (equipment_type and demand and season):
         return Response({"error": "Please provide equipment_type, demand, and season."}, status=status.HTTP_400_BAD_REQUEST)

@@ -1,3 +1,4 @@
+from django.utils import timezone as gps_test_timezone
 from datetime import datetime, timedelta
 from django.utils import timezone
 from django.test import TestCase
@@ -51,7 +52,7 @@ class AIMatchingAndWorkflowTests(TestCase):
             current_latitude=18.5204,
             current_longitude=73.8567,
             is_available=True,
-            is_online=True,
+            is_online=True, location_updated_at=gps_test_timezone.now(),
             verification_status='Verified',
             hourly_compensation_rate=250.00
         )

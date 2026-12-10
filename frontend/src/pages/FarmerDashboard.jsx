@@ -237,33 +237,8 @@ export default function FarmerDashboard() {
       confidence: 94
     }
   ]);
-  const [voiceBookingCount, setVoiceBookingCount] = useState(3);
-  const [voiceHistory, setVoiceHistory] = useState([
-    {
-      id: "vq-1",
-      query: "Rent John Deere tractor for 2 days in Salem",
-      timestamp: "2026-06-19T10:45:00Z",
-      response: "Found 'John Deere 5050D Tractor' in Salem available for ₹1200/day. Ready to book.",
-      actionTriggered: "Opened booking modal for John Deere 5050D",
-      status: "Booking Drafted"
-    },
-    {
-      id: "vq-2",
-      query: "Need a harvester tomorrow in Coimbatore",
-      timestamp: "2026-06-18T16:12:00Z",
-      response: "Filtering machinery directory by category: Harvester, location: Coimbatore.",
-      actionTriggered: "Filtered Machinery Directory (Category: Harvester, City: Coimbatore)",
-      status: "Filter Applied"
-    },
-    {
-      id: "vq-3",
-      query: "What is the weather forecast for tomorrow?",
-      timestamp: "2026-06-17T09:30:00Z",
-      response: "Coimbatore: Sunny, 32°C. Low chance of rain. Ideal weather for sowing.",
-      actionTriggered: "Opened Weather-Aware Advisory widget",
-      status: "Widget Opened"
-    }
-  ]);
+  const [voiceBookingCount, setVoiceBookingCount] = useState(0);
+  const [voiceHistory, setVoiceHistory] = useState([]);
   const [showVoiceHistory, setShowVoiceHistory] = useState(false);
   const [showAiHistory, setShowAiHistory] = useState(false);
 
@@ -3963,7 +3938,7 @@ export default function FarmerDashboard() {
             setBookingOperation(taskType || 'Land Preparation');
             setBookingQuoteState({ requestKey: '', data: null, error: '' });
             setAcceptedBookingQuoteId('');
-            setNotes(`[Voice Booking Input] Location requested: ${parsedData.location || 'Coimbatore'}.`);
+            setNotes(`[Voice Booking Input] Location requested: ${parsedData.location || 'not specified'}.`);
             setBookingListing(match);
           } else {
             alert(`No equipment listed under category: ${parsedData.equipment_type}`);

@@ -502,49 +502,7 @@ export default function AdminDashboard() {
           </div>
         </div>
 
-        {/* Shortage & Deficit Grid Heatmap */}
-        <div className="lg:col-span-6 glass p-6 rounded-2xl border border-slate-205 dark:border-slate-800/80 shadow-md space-y-4">
-          <div>
-            <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
-              🗺️ Platform Resource Heatmap
-            </h3>
-            <p className="text-[10px] text-slate-400 mt-0.5">Real-time status of district equipment levels across all zones</p>
-          </div>
 
-          <div className="grid grid-cols-2 gap-3 text-xs">
-            <div className="p-3 bg-white dark:bg-slate-900 border border-red-500/20 rounded-xl space-y-1">
-              <div className="flex justify-between font-bold items-center">
-                <span className="text-slate-700 dark:text-slate-300">Coimbatore Cluster</span>
-                <span className="px-1.5 py-0.5 rounded bg-red-500/10 text-red-500 text-[8px] uppercase tracking-wider font-black">DEFICIT</span>
-              </div>
-              <p className="text-[10px] text-slate-450">Shortage of 14 Harvesters. Sowing curves peaking early.</p>
-            </div>
-
-            <div className="p-3 bg-white dark:bg-slate-900 border border-red-500/20 rounded-xl space-y-1">
-              <div className="flex justify-between font-bold items-center">
-                <span className="text-slate-700 dark:text-slate-300">Tiruppur Cluster</span>
-                <span className="px-1.5 py-0.5 rounded bg-red-500/10 text-red-500 text-[8px] uppercase tracking-wider font-black">DEFICIT</span>
-              </div>
-              <p className="text-[10px] text-slate-450">Shortage of 8 Tractors. Heavy soil tilling prep is active.</p>
-            </div>
-
-            <div className="p-3 bg-white dark:bg-slate-900 border border-emerald-500/20 rounded-xl space-y-1">
-              <div className="flex justify-between font-bold items-center">
-                <span className="text-slate-700 dark:text-slate-300">Erode Cluster</span>
-                <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[8px] uppercase tracking-wider font-black">SURPLUS</span>
-              </div>
-              <p className="text-[10px] text-slate-450">Surplay of 15 Sprayers. Turmeric crop cycles finished.</p>
-            </div>
-
-            <div className="p-3 bg-white dark:bg-slate-900 border border-emerald-500/20 rounded-xl space-y-1">
-              <div className="flex justify-between font-bold items-center">
-                <span className="text-slate-700 dark:text-slate-300">Salem Cluster</span>
-                <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[8px] uppercase tracking-wider font-black">SURPLUS</span>
-              </div>
-              <p className="text-[10px] text-slate-450">Surplus of 20 Rotavators. Cooperative inventory is high.</p>
-            </div>
-          </div>
-        </div>
       </div>
 
       {rejectingListing && (

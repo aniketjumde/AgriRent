@@ -1,3 +1,4 @@
+from django.utils import timezone as gps_test_timezone
 from datetime import timedelta
 import hashlib
 import hmac
@@ -18,7 +19,7 @@ class PrepaidWorkflowTests(TestCase):
         self.owner = User.objects.create_user(username='pre_o', email='pre_o@example.test', role='Owner')
         self.operator = User.objects.create_user(username='pre_op', email='pre_op@example.test', role='Operator')
         self.profile = OperatorProfile.objects.create(user=self.operator, verification_status='Verified', is_available=True,
-            is_online=True, current_latitude=18.52, current_longitude=73.85, supported_machinery=['Tractor'], service_radius_km=50)
+            is_online=True, location_updated_at=gps_test_timezone.now(), current_latitude=18.52, current_longitude=73.85, supported_machinery=['Tractor'], service_radius_km=50)
         self.equipment = Equipment.objects.create(owner=self.owner, title='Prepaid tractor', category='Tractor',
             rental_price_per_hour=500, approval_status='Approved', is_available=True,
             location_latitude=18.52, location_longitude=73.85)

@@ -1,3 +1,4 @@
+from django.utils import timezone as gps_test_timezone
 from datetime import timedelta
 from django.test import TestCase
 from django.utils import timezone
@@ -24,7 +25,7 @@ class MatchingPreparationTests(TestCase):
 
     def profile(self, name, latitude):
         user = User.objects.create_user(username='hybrid_'+name, email=name+'@example.test', role='Operator')
-        return OperatorProfile.objects.create(user=user, verification_status='Verified', is_online=True,
+        return OperatorProfile.objects.create(user=user, verification_status='Verified', is_online=True, location_updated_at=gps_test_timezone.now(),
             is_available=True, current_latitude=latitude, current_longitude=73.8,
             supported_machinery=['Tractor'], service_radius_km=50)
 
