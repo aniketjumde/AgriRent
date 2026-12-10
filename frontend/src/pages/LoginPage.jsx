@@ -1,10 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { Tractor, Lock, User, AlertCircle, RefreshCw, Eye, EyeOff } from 'lucide-react';
 
 export default function LoginPage({ onNavigate }) {
-  const { login } = useAuth();
+  const { login, apiFetch } = useAuth();
   const { t } = useLanguage();
 
   const [identifier, setIdentifier] = useState('');
@@ -12,6 +12,35 @@ export default function LoginPage({ onNavigate }) {
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
+  const [demoAccounts, setDemoAccounts] = useState(null);
+  const [demoLoggingIn, setDemoLoggingIn] = useState('');
+
+  useEffect(() => {
+    // Vite strips this branch from production builds; the server separately
+    // verifies that it is using the explicitly selected isolated demo DB.
+    if (!import.meta.env.DEV || import.meta.env.VITE_ENABLE_PUNE_DEMO !== 'true') return;
+    let cancelled = false;
+    apiFetch('/api/auth/demo-access/')
+      .then(data => { if (!cancelled && Array.isArray(data.accounts)) setDemoAccounts(data.accounts); })
+      .catch(() => { if (!cancelled) setDemoAccounts(null); });
+    return () => { cancelled = true; };
+  }, []);
+
+  const handleDemoLogin = async (account) => {
+    if (!account.available || loading) return;
+    setErrorMsg('');
+    setLoading(true);
+    setDemoLoggingIn(account.role);
+    try {
+      await login(account.email, account.password);
+      // AppContent routes the authenticated user's role to its dashboard.
+    } catch (e) {
+      setErrorMsg(e.message || 'Demo login failed. Please retry or use the login form.');
+    } finally {
+      setLoading(false);
+      setDemoLoggingIn('');
+    }
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -121,26 +150,29 @@ export default function LoginPage({ onNavigate }) {
             </button>
           </div>
 
-          {/* Only expose fictional credentials when the frontend is explicitly built for local demos. */}
-          {import.meta.env.VITE_ENABLE_PUNE_DEMO === 'true' && (
-            <div className="pt-4 border-t border-slate-200/60 dark:border-slate-800/60">
-              <p className="text-xs font-bold text-slate-500 mb-2">Quick Access · isolated Pune demo</p>
-              <div className="grid grid-cols-2 gap-2">
-                {[
-                  ['Farmer', 'demo_farmer_01'],
-                  ['Owner', 'demo_owner_01'],
-                  ['Operator', 'demo_operator_01'],
-                  ['Admin', 'demo_admin'],
-                ].map(([role, username]) => (
-                  <button key={username} type="button"
-                    onClick={() => { setIdentifier(username); setPassword('PuneDemo!2026'); }}
-                    className="px-2 py-1.5 text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 rounded-lg border border-emerald-200 dark:border-emerald-800/50">
-                    {role}
-                  </button>
+          {import.meta.env.DEV && import.meta.env.VITE_ENABLE_PUNE_DEMO === 'true' && demoAccounts && (
+            <section aria-labelledby="quick-demo-heading" className="pt-4 border-t border-slate-200/60 dark:border-slate-800/60">
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <h3 id="quick-demo-heading" className="text-xs font-bold text-slate-500 uppercase tracking-wider">Quick Demo Access</h3>
+                <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">Pune · local demo</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {demoAccounts.map(account => (
+                  <div key={account.role} className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/50 text-xs">
+                    <p className="font-bold text-emerald-800 dark:text-emerald-300 mb-2">{account.role === 'Owner' ? 'Equipment Owner' : account.role}</p>
+                    {account.available ? <>
+                      <p className="text-slate-500 dark:text-slate-400 break-all"><span className="font-semibold">Email:</span> {account.email}</p>
+                      <p className="text-slate-500 dark:text-slate-400 mt-1"><span className="font-semibold">Password:</span> {account.password}</p>
+                    </> : <p className="text-slate-500 dark:text-slate-400">Account unavailable in this demo database.</p>}
+                    <button type="button" disabled={loading || !account.available} onClick={() => handleDemoLogin(account)}
+                      className="mt-3 w-full px-2 py-2 font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg disabled:opacity-50 disabled:cursor-not-allowed">
+                      {demoLoggingIn === account.role ? 'Signing in…' : `Sign in as ${account.role === 'Owner' ? 'Equipment Owner' : account.role}`}
+                    </button>
+                  </div>
                 ))}
               </div>
-              <p className="text-[10px] text-slate-500 mt-2">Admin access is available only when the seed created demo_admin. Existing administrators are preserved.</p>
-            </div>
+              <p className="text-[10px] text-slate-500 mt-2">Fictional accounts for the isolated local demo only. Existing administrators are never changed.</p>
+            </section>
           )}
         </form>
 

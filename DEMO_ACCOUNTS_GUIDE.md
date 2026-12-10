@@ -1,15 +1,15 @@
 # Pune local demo: setup and accounts
 
-Use the fictional credentials below only on a private, isolated development demo. They are public and must never be deployed against production. The Quick Access buttons appear only when the frontend starts or builds with `VITE_ENABLE_PUNE_DEMO=true`. Each button fills the form; press Log In to authenticate.
+Use the fictional credentials below only on a private, isolated development demo. They are public and must never be deployed against production. The Quick Demo Access cards appear only in the Vite development server when started with `VITE_ENABLE_PUNE_DEMO=true` and connected to the explicitly selected isolated demo database. Each card signs in immediately using the normal authentication flow. Production builds exclude the cards even if the flag is set.
 
-| Role | Username | Password |
+| Role | Email | Password |
 | --- | --- | --- |
-| Farmer | `demo_farmer_01` | `PuneDemo!2026` |
-| Owner | `demo_owner_01` | `PuneDemo!2026` |
-| Operator | `demo_operator_01` | `PuneDemo!2026` |
-| Admin | `demo_admin` | `PuneDemo!2026` |
+| Farmer | `demo_farmer_01@example.test` | `PuneDemo!2026` |
+| Equipment Owner | `demo_owner_01@example.test` | `PuneDemo!2026` |
+| Operator | `demo_operator_01@example.test` | `PuneDemo!2026` |
+| Admin | `demo_admin@example.test` | `PuneDemo!2026` |
 
-The seed creates `demo_admin` only if no active superuser exists. Preserved administrators keep their existing passwords; if one already exists, use that account instead. Other seeded accounts are farmers `demo_farmer_01`–`20`, owners `demo_owner_01`–`15`, and operators `demo_operator_01`–`30`, all with the fictional password above.
+The seed creates `demo_admin` only if no active superuser exists. Preserved administrators keep their existing passwords; if the seeded admin is absent or has changed credentials, its card is disabled and you should use the preserved administrator account through the normal login form. The server checks that each account exists and its displayed email and password authenticate before enabling its card. Other seeded accounts are farmers `demo_farmer_01`–`20`, owners `demo_owner_01`–`15`, and operators `demo_operator_01`–`30`, all with the fictional password above.
 
 ## Initialize the isolated database
 
@@ -42,7 +42,7 @@ cd frontend
 VITE_ENABLE_PUNE_DEMO=true npm run dev
 ```
 
-Vite proxies `/api` to the local backend; set `AGRIRENT_BACKEND_ORIGIN` only if the backend is intentionally elsewhere. Never expose this demo server or its credentials publicly. For deployed sites, do not enable the demo flag. Migration `0030` removes machinery location defaults without altering existing stored coordinates; old/unclassified locations still require a separate audit. Quotes generated before this update must be refreshed.
+Vite proxies `/api` to the local backend; set `AGRIRENT_BACKEND_ORIGIN` only if the backend is intentionally elsewhere. Never expose this demo server or its credentials publicly. Do not deploy the demo database or enable demo settings on a public server. The local-only credential endpoint is available only when DEBUG and isolated demo database mode are both enabled; responses are not cached. Migration `0030` removes machinery location defaults without altering existing stored coordinates; old/unclassified locations still require a separate audit. Quotes generated before this update must be refreshed.
 
 ## Machinery location and workflow
 
@@ -57,3 +57,7 @@ Nearby discovery, delivery pricing and nearest qualified operator matching use t
 The isolated demo was initialized with 20 farmers, 15 owners, 30 operators and 60 Pune-region listings; no historical bookings or payment transactions were seeded. Seed coordinates represent fictional town centres, not actual properties. All listing images are locally served, type-appropriate illustrative photos shared across listings, not photos or model-specific representations of the fictional assets; credits are in `frontend/public/images/demo/CREDITS.txt`.
 
 Chromium browser automation logged in through all four Quick Access buttons and successfully decoded all 60 listing images. It also created and edited one temporary listing via the Owner form, exercising GPS, map, search and reverse lookup; GPS was emulated and geocoding provider responses mocked. The temporary listing was removed afterwards. These checks do not verify external tiles, a real GPS device, the live geocoder, payment provider, or every visual layout. The SQLite API suite passed 140 tests with one PostgreSQL-only test skipped. The original database and backups were not deleted.
+
+## Quick Demo Access verification
+
+The one-click cards were exercised in Chromium against a freshly seeded isolated database: all four roles displayed their database-verified emails and authenticated into their own dashboards. Manual login also worked with demo access disabled. A production build made with the demo flag set and a development server without the flag showed no demo UI; an unavailable demo account was disabled. API tests cover missing/changed/inactive accounts and reject the endpoint in production and for non-demo or symlinked databases. The API suite ran 145 tests: 144 passed, one PostgreSQL-only test skipped.
