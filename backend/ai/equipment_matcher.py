@@ -194,7 +194,7 @@ def find_and_rank_equipment_and_operators(
         hourly_rate = float(equip.rental_price_per_hour)
         duration = float(duration_hours or 4.0)
         base_cost = hourly_rate * duration
-        operator_cost = (150.0 * duration) if (requires_operator and matched_operator_info and matched_operator_info.get('operator_id')) else 0.0
+        operator_cost = (150.0 * duration) if requires_operator else 0.0
         transport_cost = round(max(200.0, dist_km * 20.0), 2)
         total_estimate = round(base_cost + operator_cost + transport_cost, 2)
 
@@ -222,7 +222,7 @@ def find_and_rank_equipment_and_operators(
         if matched_operator_info and matched_operator_info.get('operator_id'):
             reasons.append(f"Qualified operator {matched_operator_info['full_name']} available ({matched_operator_info['experience_years']} yrs exp)")
         elif requires_operator:
-            reasons.append("Self-drive or alternative operator selection required")
+            reasons.append("No eligible operator currently found; automatic dispatch retries after approval")
 
         recommendations.append({
             'equipment': {
@@ -242,6 +242,7 @@ def find_and_rank_equipment_and_operators(
                 }
             },
             'operator': matched_operator_info,
+            'requires_operator': requires_operator,
             'match_metrics': {
                 'overall_score': overall_score,
                 'task_score': score_task,

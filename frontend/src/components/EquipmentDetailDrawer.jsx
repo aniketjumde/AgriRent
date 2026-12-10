@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react';
+import FarmLocationPicker from './FarmLocationPicker';
+import { getFallbackImage, handleImageError } from './machineryImages';
 import { X, CheckCircle, Shield, Award, Fuel, MapPin, Star, Calendar, Clock, Truck, UserCheck, AlertCircle, ShoppingBag, RefreshCw, Zap } from 'lucide-react';
 
 export default function EquipmentDetailDrawer(props) {
@@ -10,6 +12,7 @@ function EquipmentDetailContent({
   initialStart,
   initialHours,
   userLocation,
+  onLocationSelect, onLocationGps, onLocationAddressChange, locationLoading, locationError,
   onClose,
   onAddToCart,
   onDirectBook,
@@ -29,8 +32,6 @@ function EquipmentDetailContent({
   const [requiresOperator, setRequiresOperator] = useState(false);
   const [deliveryOption, setDeliveryOption] = useState('Pickup'); // 'Pickup' or 'Delivery'
   const [insuranceOptIn, setInsuranceOptIn] = useState(true);
-  const [operatorMatch, setOperatorMatch] = useState(null);
-  const [operatorMatchLoading, setOperatorMatchLoading] = useState(false);
 
   // Dynamic Quote State from Backend Engine
   const [quoteData, setQuoteData] = useState(null);
@@ -120,48 +121,6 @@ function EquipmentDetailContent({
     insuranceOptIn
   ]);
 
-  useEffect(() => {
-    setOperatorMatch(null);
-  }, [equipment?.id, startDate, rentalType, duration, farmingOperation, requiresOperator, userLocation?.latitude, userLocation?.longitude]);
-
-  const findMatchingOperator = async () => {
-    if (!apiFetch || !requiresOperator) return;
-    setOperatorMatchLoading(true);
-    setOperatorMatch(null);
-    const sDate = new Date(startDate);
-    const eDate = new Date(sDate.getTime() + (rentalType === 'daily' ? duration * 24 * 3600000 : duration * 3600000));
-    const operation = /harvest|thresh/i.test(farmingOperation) ? 'Harvesting'
-      : /sow|seed/i.test(farmingOperation) ? 'Sowing'
-      : /spray|protection/i.test(farmingOperation) ? 'Spraying'
-      : /rotavat|till/i.test(farmingOperation) ? 'Tilling' : 'Land Preparation';
-    try {
-      const result = await apiFetch('/api/ai/match/', {
-        method: 'POST',
-        body: JSON.stringify({
-          farming_operation: operation,
-          land_size: acreage,
-          farmer_lat: userLocation?.latitude,
-          farmer_lng: userLocation?.longitude,
-          start_date: sDate.toISOString(),
-          end_date: eDate.toISOString(),
-          duration_hours: rentalType === 'daily' ? duration * 24 : duration,
-          preferred_category: equipment.category,
-          requires_operator: true,
-          max_radius_km: 500
-        })
-      });
-      const recommendation = result.recommendations?.find(item => item.equipment?.id === equipment.id);
-      if (!recommendation?.operator?.operator_id) {
-        throw new Error('No verified operator matches this machine, farm route, and schedule.');
-      }
-      setOperatorMatch(recommendation.operator);
-    } catch (error) {
-      setQuoteError(error.message || 'Operator matching failed.');
-    } finally {
-      setOperatorMatchLoading(false);
-    }
-  };
-
   // Fallback calculations if backend quote is loading
   const rentalBase = quoteData?.pricing_breakdown?.raw_base_rental ?? (rentalType === 'daily' ? dailyRate * duration : hourlyRate * duration);
   const adjustedRental = quoteData?.pricing_breakdown?.adjusted_rental ?? rentalBase;
@@ -201,7 +160,7 @@ function EquipmentDetailContent({
       end_date: eDate.toISOString(),
       requires_operator: requiresOperator,
       selected_operator_profile: null,
-      operator_name: operatorMatch?.full_name || '',
+      operator_name: '',
       farmer_lat: Number(userLocation?.latitude),
       farmer_lng: Number(userLocation?.longitude),
       farm_address: userLocation?.address || '',
@@ -249,8 +208,9 @@ function EquipmentDetailContent({
           {/* Machine Header & Image */}
           <div className="relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 h-48 sm:h-56">
             <img
-              src={equipment.image_url || equipment.image || 'https://images.unsplash.com/photo-1592982537447-7440770cbfc9?w=600'}
+              src={equipment.image_url || equipment.image || getFallbackImage(equipment.category)}
               alt={equipment.title}
+              onError={e => handleImageError(e, equipment.category)}
               className="w-full h-full object-cover"
             />
             <div className="absolute top-3 right-3 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md px-3 py-1 rounded-full text-xs font-black text-emerald-600 shadow-md">
@@ -273,7 +233,7 @@ function EquipmentDetailContent({
             </p>
           </div>
 
-          {equipment.description?.includes('Fictional demonstration listing') && <a href="/images/demo/CREDITS.txt" target="_blank" rel="noreferrer" className="text-xs text-emerald-700 underline">Demo photo credits and licenses</a>}
+          <a href="/images/demo/CREDITS.txt" target="_blank" rel="noreferrer" className="text-xs text-emerald-700 underline">Illustrative photo credits and licenses</a>
 
           {/* Owner & Hub specs */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 py-2 border-y border-slate-100 dark:border-slate-800 text-xs">
@@ -292,7 +252,7 @@ function EquipmentDetailContent({
             <div className="p-2 bg-slate-50 dark:bg-slate-800/60 rounded-xl">
               <span className="text-[10px] text-slate-400 block font-bold uppercase">Status</span>
               <strong className="text-emerald-600 font-black">
-                {equipment.effective_available ?? equipment.is_available ? '● Available' : '○ Busy'}
+                {(quoteData?.availability_status || equipment.current_availability_status) === 'Under Maintenance' ? 'Maintenance' : (quoteData?.availability_status || equipment.current_availability_status || 'Checking')}
               </strong>
             </div>
           </div>
@@ -417,11 +377,8 @@ function EquipmentDetailContent({
               />
             </div>
 
-            <div className="p-3 rounded-xl border border-blue-200 dark:border-blue-900/50 bg-blue-50/60 dark:bg-blue-950/20 text-xs">
-              <div className="font-bold text-blue-800 dark:text-blue-300 flex items-center gap-1.5"><MapPin className="w-3.5 h-3.5" /> Farm service location</div>
-              <p className="mt-1 text-slate-600 dark:text-slate-400">{userLocation?.address || 'Set your farm address in Location settings before requesting delivery or an operator.'}</p>
-              <p className="mt-1 text-[10px] text-slate-500">{userLocation?.latitude ?? '—'}, {userLocation?.longitude ?? '—'} · The booking uses these coordinates and this address.</p>
-            </div>
+            <FarmLocationPicker location={userLocation} onSelect={onLocationSelect} onGps={onLocationGps}
+              onAddressChange={onLocationAddressChange} busy={locationLoading} error={locationError} />
 
             {/* Toggles: Operator, Flatbed, Insurance */}
             <div className="space-y-2 pt-1">
@@ -430,7 +387,7 @@ function EquipmentDetailContent({
                   <UserCheck className="w-4 h-4 text-emerald-600" />
                   <div>
                     <span className="font-bold text-xs text-slate-800 dark:text-slate-200 block">Certified Machine Operator</span>
-                    <span className="text-[10px] text-slate-400">Trained & insured operator dispatched (+₹150/hr or ₹1200/day)</span>
+                    <span className="text-[10px] text-slate-400">Eligible operator requested (+₹150/hr or ₹1200/day; subject to quote)</span>
                   </div>
                 </div>
                 <input
@@ -441,26 +398,7 @@ function EquipmentDetailContent({
                 />
               </label>
 
-              {requiresOperator && (
-                <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2">
-                  <button
-                    type="button"
-                    onClick={findMatchingOperator}
-                    disabled={operatorMatchLoading || quoteLoading || !quoteData?.is_available}
-                    className="w-full py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold disabled:opacity-50 flex items-center justify-center gap-2"
-                  >
-                    {operatorMatchLoading && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
-                    {operatorMatch ? 'Refresh matched operator' : 'Find a verified operator for this slot'}
-                  </button>
-                  {operatorMatch ? (
-                    <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
-                      Suggested: <strong>{operatorMatch.full_name}</strong> · {operatorMatch.experience_years} years · {operatorMatch.distance_to_pickup_km} km to pickup. After approval, the nearest eligible operator will be offered the job and must accept.
-                    </p>
-                  ) : (
-                    <p className="text-[10px] text-slate-500">Choose a match now, or leave it blank for automatic dispatch after Owner approval.</p>
-                  )}
-                </div>
-              )}
+              {requiresOperator && <p className="p-3 text-xs text-slate-500">After full payment and Owner approval, the nearest eligible operator is offered the job automatically. The operator must accept; if none is available, dispatch will retry.</p>}
 
               <label className="flex items-center justify-between p-2.5 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 cursor-pointer">
                 <div className="flex items-center gap-2">
@@ -503,7 +441,11 @@ function EquipmentDetailContent({
             {quoteData && quoteData.is_available === false && (
               <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-300">
                 {quoteData.conflict_message || 'The selected equipment or time slot is unavailable.'}
-                {quoteData.next_available_start && <span> Next available: {new Date(quoteData.next_available_start).toLocaleString()}</span>}
+                {quoteData.next_available_start && <div>Next available: {new Date(quoteData.next_available_start).toLocaleString()}
+                  <button type="button" className="ml-2 underline font-bold" onClick={() => {
+                    const date = new Date(quoteData.next_available_start);
+                    setStartDate(new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16));
+                  }}>Use suggested time</button></div>}
               </div>
             )}
 

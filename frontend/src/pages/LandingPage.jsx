@@ -6,44 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import MapComponent from '../components/MapComponent';
 import VoiceBookingModal from '../components/VoiceBookingModal';
 
-const getFallbackImage = (category) => {
-  const cat = String(category || '').trim().toUpperCase();
-  const images = {
-    TRACTOR: "https://images.unsplash.com/photo-1500937386664-56d1dfef3854?auto=format&fit=crop&q=80&w=600",
-    HARVESTER: "https://images.unsplash.com/photo-1595273670150-bd0c3c392e46?auto=format&fit=crop&q=80&w=600",
-    ROTAVATOR: "https://images.unsplash.com/photo-1578328819058-b69f3a3b0f6b?auto=format&fit=crop&q=80&w=600",
-    SEEDER: "https://images.unsplash.com/photo-1586771107445-d3ca888129ff?auto=format&fit=crop&q=80&w=600",
-    SPRAYER: "https://images.unsplash.com/photo-1599940824399-b87987ceb72a?auto=format&fit=crop&q=80&w=600",
-    "CROP PROTECTION EQUIPMENT": "https://images.unsplash.com/photo-1574323347407-f5e1ad6d020b?auto=format&fit=crop&q=80&w=600",
-    "OTHER AGRICULTURAL MACHINERY": "https://images.unsplash.com/photo-1589923188900-85dae523342b?auto=format&fit=crop&q=80&w=600"
-  };
-  const remoteUrl = images[cat] || images.TRACTOR;
-  console.log(`[getFallbackImage] Category: "${category}". Resolved remote URL: "${remoteUrl}"`);
-  return remoteUrl;
-};
-
-const handleImageError = (e, category) => {
-  const cat = String(category || '').trim().toUpperCase();
-  const localImages = {
-    TRACTOR: "/images/tractor.jpg",
-    HARVESTER: "/images/harvester.jpg",
-    ROTAVATOR: "/images/rotavator.jpg",
-    SEEDER: "/images/seeder.jpg",
-    SPRAYER: "/images/sprayer.jpg",
-    "CROP PROTECTION EQUIPMENT": "/images/cropprotection.jpg",
-    "OTHER AGRICULTURAL MACHINERY": "/images/tractor.jpg"
-  };
-  const localUrl = localImages[cat] || "/images/tractor.jpg";
-  
-  if (e.target.src.endsWith(localUrl)) {
-    console.error(`[handleImageError] Local fallback image "${localUrl}" also failed to load for "${category}"!`);
-    e.target.src = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2050/svg' width='120' height='90' viewBox='0 0 120 90'><rect width='100%' height='100%' fill='%23e2e8f0'/><text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' font-family='sans-serif' font-size='10' fill='%2364748b'>" + category + "</text></svg>";
-    return;
-  }
-  
-  console.warn(`[handleImageError] Failed to load remote image for "${category}" (URL: "${e.target.src}"). Falling back to local: "${localUrl}"`);
-  e.target.src = localUrl;
-};
+import { getFallbackImage, handleImageError } from '../components/machineryImages';
 
 export default function LandingPage({ onNavigate }) {
   const { t } = useLanguage();
@@ -343,11 +306,12 @@ export default function LandingPage({ onNavigate }) {
           </div>
 
           <div className="lg:col-span-4 space-y-4 max-h-[380px] overflow-y-auto pr-2 no-scrollbar">
+            <a href="/images/demo/CREDITS.txt" target="_blank" rel="noreferrer" className="text-xs underline text-slate-500">Illustrative photo credits</a>
             {filteredListings.map(item => (
               <div key={item.id} className="p-4 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800/80 rounded-xl flex gap-3 shadow-sm hover:shadow-md transition-all">
                 <div className="w-[120px] h-[90px] rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800 flex-shrink-0 border border-slate-250 dark:border-slate-700">
                   <img 
-                    src={item.image || item.image_url || getFallbackImage(item.category)} 
+                    src={item.image_url || item.image || getFallbackImage(item.category)}
                     alt={item.title} 
                     onError={(e) => handleImageError(e, item.category)}
                     style={{ width: '120px', height: '90px', objectFit: 'cover' }}

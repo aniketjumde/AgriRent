@@ -7,47 +7,13 @@ import MapComponent from '../components/MapComponent';
 import SmartBookingCart from '../components/SmartBookingCart';
 import EquipmentDetailDrawer from '../components/EquipmentDetailDrawer';
 import BookingReviewModal from '../components/BookingReviewModal';
+import FarmLocationPicker from '../components/FarmLocationPicker';
 import OperatorRouteMap from '../components/OperatorRouteMap';
 import VoiceBookingModal from '../components/VoiceBookingModal';
 
-const getFallbackImage = (category) => {
-  const cat = String(category || '').trim().toUpperCase();
-  const images = {
-    TRACTOR: "https://images.unsplash.com/photo-1502224562085-639556652f33?auto=format&fit=crop&q=80&w=600",
-    HARVESTER: "https://images.unsplash.com/photo-1595273670150-bd0c3c392e46?auto=format&fit=crop&q=80&w=600",
-    ROTAVATOR: "https://images.unsplash.com/photo-1578328819058-b69f3a3b0f6b?auto=format&fit=crop&q=80&w=600",
-    SEEDER: "https://images.unsplash.com/photo-1586771107445-d3ca888129ff?auto=format&fit=crop&q=80&w=600",
-    SPRAYER: "https://images.unsplash.com/photo-1599940824399-b87987ceb72a?auto=format&fit=crop&q=80&w=600",
-    "CROP PROTECTION EQUIPMENT": "https://images.unsplash.com/photo-1574323347407-f5e1ad6d020b?auto=format&fit=crop&q=80&w=600",
-    "OTHER AGRICULTURAL MACHINERY": "https://images.unsplash.com/photo-1589923188900-85dae523342b?auto=format&fit=crop&q=80&w=600"
-  };
-  const remoteUrl = images[cat] || images.TRACTOR;
-  console.log(`[getFallbackImage] Category: "${category}". Resolved remote URL: "${remoteUrl}"`);
-  return remoteUrl;
-};
+import { getFallbackImage, handleImageError } from '../components/machineryImages';
 
-const handleImageError = (e, category) => {
-  const cat = String(category || '').trim().toUpperCase();
-  const localImages = {
-    TRACTOR: "/images/tractor.jpg",
-    HARVESTER: "/images/harvester.jpg",
-    ROTAVATOR: "/images/rotavator.jpg",
-    SEEDER: "/images/seeder.jpg",
-    SPRAYER: "/images/sprayer.jpg",
-    "CROP PROTECTION EQUIPMENT": "/images/cropprotection.jpg",
-    "OTHER AGRICULTURAL MACHINERY": "/images/tractor.jpg"
-  };
-  const localUrl = localImages[cat] || "/images/tractor.jpg";
-  
-  if (e.target.src.endsWith(localUrl)) {
-    console.error(`[handleImageError] Local fallback image "${localUrl}" also failed to load for "${category}"!`);
-    e.target.src = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2050/svg' width='120' height='90' viewBox='0 0 120 90'><rect width='100%' height='100%' fill='%23e2e8f0'/><text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' font-family='sans-serif' font-size='10' fill='%2364748b'>" + category + "</text></svg>";
-    return;
-  }
-  
-  console.warn(`[handleImageError] Failed to load remote image for "${category}" (URL: "${e.target.src}"). Falling back to local: "${localUrl}"`);
-  e.target.src = localUrl;
-};
+const displayAvailability = status => status === 'Under Maintenance' ? 'Maintenance' : (status || 'Checking');
 
 // Cart items survive sessions, but farm coordinates and address must not.
 const stripCartLocation = (item) => {
@@ -405,6 +371,19 @@ export default function FarmerDashboard() {
     }
     return () => { cancelled = true; clearInterval(timer); };
   }, [calendarEquipmentId, startDate, bookingTime, usageHours]);
+
+  // Refresh the unfiltered catalog as well as nearby search, without blocking booking.
+  useEffect(() => {
+    let active = true;
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return;
+      apiFetch('/api/equipment/').then(data => { if (active) setListings(data); })
+        .catch(error => console.warn('Could not refresh equipment status:', error));
+    };
+    const timer = window.setInterval(refresh, 30000);
+    window.addEventListener('focus', refresh);
+    return () => { active = false; window.clearInterval(timer); window.removeEventListener('focus', refresh); };
+  }, [apiFetch]);
 
   // Fetch nearby inventory only after the Farmer has explicitly supplied a valid location.
   const fetchNearbyEquipment = async (loc = farmerLocation, radius = searchRadiusKm, cat = categoryFilter, maxP = maxPriceFilter, avail = availabilityFilter, sort = sortByFilter) => {
@@ -1312,7 +1291,8 @@ export default function FarmerDashboard() {
       (item.owner_name || '').toLowerCase().includes(term);
     const matchesCategory = categoryFilter ? item.category === categoryFilter : true;
     const matchesPrice = parseFloat(item.rental_price_per_hour) <= maxPriceFilter;
-    return matchesSearch && matchesCategory && matchesPrice;
+    const matchesAvailability = hasFarmCoordinates || availabilityFilter === 'all' || (availabilityFilter === 'available' ? item.current_availability_status === 'Available' : item.current_availability_status !== 'Available');
+    return matchesSearch && matchesCategory && matchesPrice && matchesAvailability;
   });
 
 
@@ -1778,7 +1758,8 @@ export default function FarmerDashboard() {
               <label className="text-xs font-bold text-slate-600">Booking date <input aria-label="Booking date" type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="ml-1 p-2 rounded-lg border" /></label>
               <label className="text-xs font-bold text-slate-600">Start time <input aria-label="Search start time" type="time" step="3600" value={bookingTime} onChange={e => setBookingTime(e.target.value)} className="ml-1 p-2 rounded-lg border" /></label>
               <label className="text-xs font-bold text-slate-600">Hours <input aria-label="Booking duration in hours" type="number" min="1" max="2160" value={usageHours} onChange={e => setUsageHours(e.target.value)} className="ml-1 p-2 rounded-lg border w-20" /></label>
-              <span className="text-xs text-slate-500">{hasSchedule ? 'Availability for selected period' : 'Choose a future schedule for accurate availability'}</span>
+              <a href="/images/demo/CREDITS.txt" target="_blank" rel="noreferrer" className="text-xs underline text-slate-500">Illustrative photo credits</a>
+              <span className="text-xs text-slate-500">{hasSchedule && hasFarmCoordinates ? 'Availability for selected period' : 'Current availability · choose a location and schedule for period availability'}</span>
               {/* Availability Filter */}
               <select
                 value={availabilityFilter}
@@ -1841,7 +1822,7 @@ export default function FarmerDashboard() {
                   <div>
                     <div className="relative flex justify-center items-center h-[110px] bg-slate-50 dark:bg-slate-950/40 p-2 border-b border-slate-100 dark:border-slate-800">
                       <img 
-                        src={item.image || item.image_url || getFallbackImage(item.category)} 
+                        src={item.image_url || item.image || getFallbackImage(item.category)}
                         alt={item.title} 
                         onError={(e) => handleImageError(e, item.category)}
                         style={{ width: '120px', height: '90px', objectFit: 'cover' }}
@@ -1855,24 +1836,18 @@ export default function FarmerDashboard() {
                       
                       {/* Availability status overlay */}
                       <span className={`absolute bottom-3 left-3 px-2 py-0.5 rounded text-[9px] font-extrabold uppercase shadow-sm ${
-                        item.effective_available
+                        (hasSchedule && item.availability_status ? item.availability_status : item.current_availability_status) === 'Available'
                           ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-400'
                           : 'bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-450'
                       }`}>
-                        {hasSchedule ? (item.availability_status || 'Checking') : 'Select schedule'}
+                        {displayAvailability(hasSchedule && item.availability_status ? item.availability_status : item.current_availability_status)}
                       </span>
                     </div>
 
                     <div className="p-5 space-y-2">
                       <div className="flex justify-between items-start">
                         <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">{item.category}</span>
-                        <span className={`px-1.5 py-0.5 rounded text-[8px] font-black uppercase ${
-                          item.effective_available
-                            ? 'bg-emerald-100/70 text-emerald-750 dark:bg-emerald-950/40 dark:text-emerald-400'
-                            : 'bg-amber-100/70 text-amber-750 dark:bg-amber-950/40 dark:text-amber-400'
-                        }`}>
-                          {hasSchedule ? (item.availability_status || 'Checking') : 'Select schedule'}
-                        </span>
+
                       </div>
                       <h3 className="font-bold text-sm sm:text-base text-slate-800 dark:text-slate-100 leading-tight">{item.title}</h3>
                       <p className="text-xs text-slate-400 line-clamp-2">{item.description}</p>
@@ -1893,10 +1868,10 @@ export default function FarmerDashboard() {
 
                   <div className="px-5 pb-5 pt-3 border-t border-slate-50 dark:border-slate-850 flex items-center justify-between">
                     <div>
-                      <span className="block text-[9px] text-slate-450 leading-none">Daily Rate</span>
+                      <span className="block text-[9px] text-slate-450 leading-none">Hourly Rate</span>
                       <span className="text-base sm:text-lg font-black text-emerald-600 dark:text-emerald-400">
                         ₹{item.rental_price_per_hour}
-                        <span className="text-xs font-semibold text-slate-400">/day</span>
+                        <span className="text-xs font-semibold text-slate-400">/hour</span>
                       </span>
                     </div>
                     
@@ -1911,15 +1886,14 @@ export default function FarmerDashboard() {
                         Details & Rates
                       </button>
                       <button
-                        disabled={item.is_available === false}
                         onClick={(e) => {
                           e.stopPropagation();
                           setDrawerEquipment(item);
                         }}
                         className={`px-3 py-2 rounded-xl text-xs font-bold transition-all shadow-sm flex items-center gap-1 ${
-                          (item.effective_available ?? item.is_available)
+                          item.is_available !== false
                             ? 'bg-emerald-600 dark:bg-emerald-500 hover:bg-emerald-700 text-white hover:scale-105'
-                            : 'bg-slate-100 dark:bg-slate-850 text-slate-400 dark:text-slate-600 cursor-not-allowed'
+                            : 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300'
                         }`}
                       >
                         <ShoppingBag className="w-3.5 h-3.5" />
@@ -1959,7 +1933,7 @@ export default function FarmerDashboard() {
               
               <div className="relative h-64 sm:h-96 rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800">
                 <img 
-                  src={selectedDetailListing.image || selectedDetailListing.image_url || getFallbackImage(selectedDetailListing.category)} 
+                  src={selectedDetailListing.image_url || selectedDetailListing.image || getFallbackImage(selectedDetailListing.category)}
                   alt={selectedDetailListing.title} 
                   onError={(e) => handleImageError(e, selectedDetailListing.category)}
                   className="w-full h-full object-cover" 
@@ -2026,7 +2000,7 @@ export default function FarmerDashboard() {
                         className="p-3 bg-slate-50 dark:bg-slate-950/20 border border-slate-150 dark:border-slate-800/80 rounded-xl cursor-pointer hover:shadow transition-all flex gap-3 text-xs"
                       >
                         <div className="w-[80px] h-[60px] rounded overflow-hidden bg-slate-100 dark:bg-slate-850 flex-shrink-0">
-                          <img src={alt.image || alt.image_url || getFallbackImage(alt.category)} onError={(e) => handleImageError(e, alt.category)} alt={alt.title} className="w-full h-full object-cover" />
+                          <img src={alt.image_url || alt.image || getFallbackImage(alt.category)} onError={(e) => handleImageError(e, alt.category)} alt={alt.title} className="w-full h-full object-cover" />
                         </div>
                         <div className="space-y-0.5 flex-1 min-w-0">
                           <h4 className="font-bold text-slate-800 dark:text-slate-200 truncate">{alt.title}</h4>
@@ -2059,9 +2033,9 @@ export default function FarmerDashboard() {
 
                 <div className="border-t border-b border-slate-100 dark:border-slate-800/80 py-3.5 space-y-2 text-xs text-slate-500">
                   <div className="flex justify-between">
-                    <span>Listing Status:</span>
-                    <strong className={selectedDetailListing.is_available ? "text-emerald-600" : "text-amber-500"}>
-                      {selectedAvailability?.status || 'Select schedule'}
+                    <span>{hasSchedule ? "Selected period:" : "Current status:"}</span>
+                    <strong className={(selectedAvailability?.status || selectedDetailListing.current_availability_status) === "Available" ? "text-emerald-600" : "text-amber-500"}>
+                      {displayAvailability(selectedAvailability?.status || selectedDetailListing.current_availability_status)}
                     </strong>
                   </div>
                   <div className="flex justify-between">
@@ -2071,7 +2045,6 @@ export default function FarmerDashboard() {
                 </div>
 
                 <button
-                  disabled={!selectedDetailListing.is_available}
                   onClick={() => setBookingListing(selectedDetailListing)}
                   className={`w-full py-3 bg-emerald-600 dark:bg-emerald-500 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-md text-xs transition-all hover:scale-[1.02] ${
                     !selectedDetailListing.is_available ? 'opacity-50 cursor-not-allowed' : ''
@@ -2228,7 +2201,7 @@ export default function FarmerDashboard() {
                     <div className="flex gap-4 items-start">
                       <div className="w-[120px] h-[90px] rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800 flex-shrink-0 border border-slate-200 dark:border-slate-700">
                         <img 
-                          src={b.equipment_details?.image || b.equipment_details?.image_url || getFallbackImage(b.equipment_details?.category)} 
+                          src={b.equipment_details?.image || b.equipment_details?.image_url || getFallbackImage(b.equipment_details?.category)}
                           alt={b.equipment_details?.title} 
                           onError={(e) => handleImageError(e, b.equipment_details?.category)}
                           style={{ width: '120px', height: '90px', objectFit: 'cover' }}
@@ -2820,6 +2793,11 @@ export default function FarmerDashboard() {
           initialStart={hasSchedule ? `${startDate}T${bookingTime}` : ''}
           initialHours={hasSchedule ? Number(usageHours) : 4}
           userLocation={farmerLocation}
+          onLocationSelect={selectFarmPoint}
+          onLocationGps={requestBrowserGps}
+          onLocationAddressChange={(address) => { cancelLocationLookup(); setFarmerLocation(prev => ({ ...prev, address })); }}
+          locationLoading={gpsLoading || geocodeLoading}
+          locationError={gpsError || geocodeError}
           onClose={() => setDrawerEquipment(null)}
           onAddToCart={handleAddToCart}
           apiFetch={apiFetch}
@@ -3438,7 +3416,7 @@ export default function FarmerDashboard() {
               <div className="flex gap-4 items-center border-b border-slate-150 dark:border-slate-800 pb-3">
                 <div className="w-[120px] h-[90px] rounded-lg overflow-hidden bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex-shrink-0">
                   <img 
-                    src={bookingListing.image || bookingListing.image_url || getFallbackImage(bookingListing.category)} 
+                    src={bookingListing.image_url || bookingListing.image || getFallbackImage(bookingListing.category)}
                     alt={bookingListing.title} 
                     onError={(e) => handleImageError(e, bookingListing.category)}
                     style={{ width: '120px', height: '90px', objectFit: 'cover' }}
@@ -3452,17 +3430,20 @@ export default function FarmerDashboard() {
                 </div>
               </div>
 
+              <FarmLocationPicker location={farmerLocation} onSelect={selectFarmPoint} onGps={requestBrowserGps}
+                onAddressChange={(address) => { cancelLocationLookup(); setFarmerLocation(prev => ({ ...prev, address })); }}
+                busy={gpsLoading || geocodeLoading} error={gpsError || geocodeError} />
+
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <label className="font-bold">Start Date<input type="date" required value={startDate} onChange={e => setStartDate(e.target.value)} className="w-full p-2.5 rounded-xl border" /></label>
-                <label className="font-bold">Start Time<select required value={bookingTime} onChange={e => setBookingTime(e.target.value)} className="w-full p-2.5 rounded-xl border">
-                  {Array.from({length:24}, (_, hour) => {
-                    const value = `${String(hour).padStart(2, '0')}:00`;
-                    const slot = calendar?.slots?.[hour];
-                    return <option key={value} value={value} disabled={!!slot && !slot.available}>{value}{slot ? ` — ${slot.status}` : ''}</option>;
-                  })}
-                </select></label>
+                <label className="font-bold">Start Time<input type="time" step="60" required value={bookingTime} onChange={e => setBookingTime(e.target.value)} className="w-full p-2.5 rounded-xl border" /></label>
               </div>
               {selectedAvailability && <p className="text-xs text-slate-500">{selectedAvailability.available ? 'Selected period is available.' : selectedAvailability.next_available_start ? `${selectedAvailability.status}. Next available: ${new Date(selectedAvailability.next_available_start).toLocaleString()}` : (selectedAvailability.message || 'No reliable next time until return or maintenance is resolved.')}</p>}
+              {selectedAvailability && !selectedAvailability.available && selectedAvailability.next_available_start && <button type="button" className="text-xs font-bold underline text-blue-700" onClick={() => {
+                const date = new Date(selectedAvailability.next_available_start);
+                const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString();
+                setStartDate(local.slice(0, 10)); setBookingTime(local.slice(11, 16));
+              }}>Use suggested time</button>}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <div>
                   <label className="block font-bold text-slate-450 mb-1.5">Farm acreage (acres)</label>
@@ -3689,7 +3670,7 @@ export default function FarmerDashboard() {
               <div className="flex justify-center mb-3">
                 <div className="w-[120px] h-[90px] rounded-lg overflow-hidden bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
                   <img 
-                    src={receiptData.image || receiptData.image_url || getFallbackImage(receiptData.equipmentCategory)} 
+                    src={receiptData.image || receiptData.image_url || getFallbackImage(receiptData.equipmentCategory)}
                     alt={receiptData.equipmentTitle} 
                     onError={(e) => handleImageError(e, receiptData.equipmentCategory)}
                     style={{ width: '120px', height: '90px', objectFit: 'cover' }}

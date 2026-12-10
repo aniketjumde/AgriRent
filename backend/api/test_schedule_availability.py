@@ -29,6 +29,32 @@ class ScheduleAvailabilityTests(TestCase):
         return Booking.objects.create(equipment=self.eq, farmer=self.farmer, start_date=start or self.start,
             end_date=end or self.end, status=kwargs.pop('status', 'Approved'), total_cost=400, **kwargs)
 
+    def test_listing_current_status_and_future_slot_are_independent(self):
+        def status():
+            result = self.client.get('/api/equipment/')
+            self.assertEqual(result.status_code, 200, result.data)
+            return next(item for item in result.data if item['id'] == self.eq.id)['current_availability_status']
+        self.assertEqual(status(), 'Available')
+        booking = self.reserve(start=timezone.now()-timedelta(hours=1), end=timezone.now()+timedelta(hours=1))
+        self.assertEqual(status(), 'Busy')
+        future = self.client.post('/api/equipment/availability/', self.payload(self.start, self.end), format='json')
+        self.assertTrue(future.data['available'], future.data)
+        booking.status = 'In Progress'; booking.save(update_fields=['status'])
+        self.assertEqual(status(), 'In Use')
+        booking.status = 'Completed'; booking.requires_return_confirmation = True
+        booking.save(update_fields=['status', 'requires_return_confirmation'])
+        self.assertEqual(status(), 'Awaiting Return')
+        booking.status = 'Cancelled'; booking.save(update_fields=['status'])
+        self.assertEqual(status(), 'Available')
+        self.eq.is_available = False; self.eq.save(update_fields=['is_available'])
+        self.assertEqual(status(), 'Under Maintenance')
+
+    def test_nearby_default_filter_uses_current_not_four_hour_preview(self):
+        self.reserve(start=timezone.now()+timedelta(hours=2), end=timezone.now()+timedelta(hours=3))
+        response = self.client.get('/api/equipment/nearby/', {'lat':18.52, 'lng':73.85, 'availability':'available'})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['results'][0]['availability_status'], 'Available')
+
     def test_search_quote_cart_calendar_and_match_use_same_window(self):
         self.reserve()
         busy_start = self.start + timedelta(hours=1)
