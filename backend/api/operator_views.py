@@ -70,7 +70,7 @@ class OperatorProfileView(APIView):
         # Only allow self-service profile fields. Presence/availability and GPS are
         # controlled by the validated availability endpoint; verification is Admin-only.
         updatable = {
-            'full_name', 'phone', 'experience_years', 'skills', 'supported_machinery',
+            'full_name', 'photo_url', 'phone', 'experience_years', 'skills', 'supported_machinery',
             'service_area', 'service_radius_km', 'working_hours', 'license_number',
             'document_url', 'hourly_compensation_rate'
         }

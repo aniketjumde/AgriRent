@@ -70,6 +70,7 @@ export default function OperatorDashboard() {
   // Profile Edit Form State
   const [editProfile, setEditProfile] = useState({
     full_name: '',
+    photo_url: '',
     phone: '',
     experience_years: 3,
     service_area: '',
@@ -93,6 +94,7 @@ export default function OperatorDashboard() {
       if (res.profile) {
         setEditProfile({
           full_name: res.profile.full_name || user?.username || '',
+          photo_url: res.profile.photo_url || '',
           phone: res.profile.phone || user?.phone_number || '',
           experience_years: res.profile.experience_years || 3,
           service_area: res.profile.service_area || '',
@@ -228,6 +230,7 @@ export default function OperatorDashboard() {
     try {
       const payload = {
         full_name: editProfile.full_name,
+        photo_url: editProfile.photo_url,
         phone: editProfile.phone,
         experience_years: parseInt(editProfile.experience_years) || 1,
         service_area: editProfile.service_area,
@@ -570,6 +573,13 @@ export default function OperatorDashboard() {
                       onChange={(e) => setEditProfile({ ...editProfile, full_name: e.target.value })}
                       className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-emerald-500"
                     />
+                  </div>
+
+                  <div>
+                    <label htmlFor="operator-photo-url" className="block text-[10px] font-extrabold text-slate-400 uppercase tracking-wider mb-2">Profile Photo URL (optional)</label>
+                    <input id="operator-photo-url" type="url" maxLength={500} value={editProfile.photo_url}
+                      onChange={(e) => setEditProfile({ ...editProfile, photo_url: e.target.value })}
+                      className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-emerald-500" />
                   </div>
 
                   <div>

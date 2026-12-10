@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Tractor, Sparkles, Sprout, Plus, Edit2, Check, X, TrendingUp, RefreshCw, Landmark, Calendar, MessageCircle, Send, ShieldAlert, Bell, CheckCircle2, User, ChevronRight } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import EquipmentLocationPicker from '../components/EquipmentLocationPicker';
 import BookingTimeline from '../components/BookingTimeline';
+import OperatorAssignmentDetails from '../components/OperatorAssignmentDetails';
 
 import { getFallbackImage, handleImageError } from '../components/machineryImages';
 
@@ -11,6 +12,8 @@ const getApprovalStatus = (listing) => listing.approval_status || (listing.is_ve
 
 export default function OwnerDashboard() {
   const { apiFetch, user, token } = useAuth();
+  const refreshApi = useRef(apiFetch);
+  useEffect(() => { refreshApi.current = apiFetch; }, [apiFetch]);
   const { t } = useLanguage();
 
   const [listings, setListings] = useState([]);
@@ -88,46 +91,37 @@ export default function OwnerDashboard() {
     loadOwnerData();
   }, []);
 
-  // Approval decisions are made by an administrator in a separate session.
-  // Refresh only when approval state changes, and also refresh when this tab regains focus.
+  // Poll real booking records while visible; focus also triggers a refresh.
   useEffect(() => {
-    let disposed = false;
-    const refreshListingApprovals = async () => {
+    let disposed = false, pending = false;
+    const refreshWhenVisible = async () => {
+      if (document.visibilityState !== 'visible' || pending) return;
+      pending = true;
       try {
-        const listingsData = await apiFetch('/api/equipment/');
+        const [listingsResult, notificationsResult, bookingsResult] = await Promise.allSettled([
+          refreshApi.current('/api/equipment/'), refreshApi.current('/api/notifications/'), refreshApi.current('/api/bookings/')
+        ]);
         if (disposed) return;
-        const ownerListings = (listingsData || []).filter(listing => String(listing.owner) === String(user?.id));
-        setListings(current => {
-          const statusChanged = current.length !== ownerListings.length || ownerListings.some(listing => {
-            const previous = current.find(item => String(item.id) === String(listing.id));
-            return !previous || getApprovalStatus(previous) !== getApprovalStatus(listing) ||
-              (previous.rejection_reason || '') !== (listing.rejection_reason || '');
+        if (listingsResult.status === 'fulfilled') {
+          const ownerListings = (listingsResult.value || []).filter(listing => String(listing.owner) === String(user?.id));
+          setListings(current => {
+            const changed = current.length !== ownerListings.length || ownerListings.some(listing => {
+              const previous = current.find(item => String(item.id) === String(listing.id));
+              return !previous || getApprovalStatus(previous) !== getApprovalStatus(listing) ||
+                (previous.rejection_reason || '') !== (listing.rejection_reason || '');
+            });
+            return changed ? ownerListings : current;
           });
-          return statusChanged ? ownerListings : current;
-        });
-        try {
-          const updatedNotifications = await apiFetch('/api/notifications/');
-          if (!disposed) setNotifications(updatedNotifications || []);
-          const updatedBookings = await apiFetch('/api/bookings/');
-          if (!disposed) setBookings(updatedBookings || []);
-        } catch (notificationError) {
-          console.warn('Could not refresh owner approval notifications:', notificationError);
         }
-      } catch (error) {
-        console.warn('Could not refresh equipment approval statuses:', error);
-      }
+        if (notificationsResult.status === 'fulfilled') setNotifications(notificationsResult.value || []);
+        if (bookingsResult.status === 'fulfilled') setBookings(bookingsResult.value || []);
+        else console.warn('Could not refresh bookings:', bookingsResult.reason);
+      } finally { pending = false; }
     };
-    const refreshWhenVisible = () => {
-      if (document.visibilityState === 'visible') refreshListingApprovals();
-    };
-    const intervalId = window.setInterval(refreshWhenVisible, 15000);
-    window.addEventListener('focus', refreshListingApprovals);
-    return () => {
-      disposed = true;
-      window.clearInterval(intervalId);
-      window.removeEventListener('focus', refreshListingApprovals);
-    };
-  }, [apiFetch, user?.id]);
+    const intervalId = window.setInterval(refreshWhenVisible, 5000);
+    window.addEventListener('focus', refreshWhenVisible);
+    return () => { disposed = true; window.clearInterval(intervalId); window.removeEventListener('focus', refreshWhenVisible); };
+  }, [user?.id]);
 
   useEffect(() => {
     const handleNewMessage = (e) => {
@@ -647,6 +641,7 @@ export default function OwnerDashboard() {
                     <p className="text-slate-500 font-medium">Farmer: <strong className="text-slate-700 dark:text-slate-300">{b.farmer_name}</strong></p>
                     <p className="text-slate-400">Requested Dates: {new Date(b.start_date).toLocaleDateString()} to {new Date(b.end_date).toLocaleDateString()} • Option: <strong>{b.delivery_option}</strong></p>
                     <p className="text-slate-450">Booking total: <strong className="text-slate-705 dark:text-emerald-400">₹{b.total_cost}</strong></p>
+                    <OperatorAssignmentDetails booking={b} />
                   </div>
                   <div className="flex gap-2">
                     {b.actions?.review?.allowed && <button
@@ -702,6 +697,7 @@ export default function OwnerDashboard() {
                     {b.status === 'Arrived' && b.actions?.start?.reason && <p className="text-slate-450">{b.actions.start.reason}</p>}
                     {b.actions?.confirm_return?.reason && <p className="text-amber-700">{b.actions.confirm_return.reason}</p>}
                     <BookingTimeline booking={b} />
+                    <OperatorAssignmentDetails booking={b} />
                     <p className="text-slate-400">Booking ID: <strong className="text-slate-700 dark:text-slate-350">#AGR-{b.id}</strong></p>
                   </div>
                   <div className="flex gap-2">
@@ -723,7 +719,7 @@ export default function OwnerDashboard() {
                         } catch (error) { setWorkflowError(error.message || 'Could not confirm handover. Please try again.'); }
                       }} className="px-2.5 py-1.5 bg-indigo-600 text-white rounded-lg text-xs font-bold">Confirm handover</button>
                     )}
-                    {b.operator_assigned && (
+                    {b.operator_assignment_details?.status === 'Accepted' && (
                       <span className="px-2.5 py-1.5 bg-emerald-50 dark:bg-emerald-950/20 text-emerald-600 dark:text-emerald-400 rounded-lg text-xs font-bold flex items-center gap-1">
                         ✓ Operator Assigned
                       </span>

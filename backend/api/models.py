@@ -39,6 +39,7 @@ class OperatorProfile(models.Model):
     )
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='operator_profile')
     full_name = models.CharField(max_length=120, blank=True, default='')
+    photo_url = models.URLField(max_length=500, blank=True, default='')
     phone = models.CharField(max_length=20, blank=True, default='')
     experience_years = models.PositiveIntegerField(default=3)
     skills = models.JSONField(default=list, blank=True) # list of skills: ['Deep Plowing', 'Paddy Harvesting', 'Laser Leveling']
