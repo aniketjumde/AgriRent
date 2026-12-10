@@ -123,3 +123,11 @@ class TerminalBookingConsistencyTests(TestCase):
         physical.refresh_from_db(); handed_over.refresh_from_db()
         self.assertEqual(physical.status, 'MACHINE_COLLECTED')
         self.assertEqual(handed_over.status, 'ACCEPTED')
+
+    def test_audit_reports_unstarted_assignment_on_in_progress_booking(self):
+        booking, job = self.make_job('In Progress', 'REQUESTED')
+        output = StringIO()
+        call_command('audit_operator_assignments', apply_cancelled=True, stdout=output)
+        self.assertIn(f'assignment={job.id} assignment_status=REQUESTED action=manual-review', output.getvalue())
+        job.refresh_from_db()
+        self.assertEqual(job.status, 'REQUESTED')

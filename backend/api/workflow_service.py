@@ -244,26 +244,28 @@ def transition_booking_status(booking, new_status, actor_user, reason=''):
         return locked
 
 
+ASSIGNMENT_BOOKING_STATUS = {
+    'ACCEPTED': 'Awaiting Dispatch',
+    'TRAVELLING_TO_PICKUP': 'Awaiting Dispatch',
+    'ARRIVED_AT_PICKUP': 'Awaiting Dispatch',
+    'MACHINE_COLLECTED': 'In Transit',
+    'TRAVELLING_TO_FARM': 'In Transit',
+    'ARRIVED_AT_FARM': 'Arrived',
+    'IN_PROGRESS': 'In Progress',
+    'WORK_COMPLETED': 'Completed',
+    'COMPLETED': 'Completed',
+    'CANCELLED': 'Cancelled',
+}
+
+
 def sync_booking_status_from_assignment(assignment, target_status, actor_user):
     """Map an operator job milestone into its single canonical Booking lifecycle."""
     booking = Booking.objects.select_for_update(of=('self',)).select_related('equipment', 'equipment__owner', 'farmer').get(
         pk=assignment.booking_id
     )
-    status_map = {
-        'ACCEPTED': 'Awaiting Dispatch',
-        'TRAVELLING_TO_PICKUP': 'Awaiting Dispatch',
-        'ARRIVED_AT_PICKUP': 'Awaiting Dispatch',
-        'MACHINE_COLLECTED': 'In Transit',
-        'TRAVELLING_TO_FARM': 'In Transit',
-        'ARRIVED_AT_FARM': 'Arrived',
-        'IN_PROGRESS': 'In Progress',
-        'WORK_COMPLETED': 'Completed',
-        'COMPLETED': 'Completed',
-        'CANCELLED': 'Cancelled',
-    }
     if booking.status in TERMINAL_BOOKING_STATUSES and not (booking.status == 'Completed' and target_status in {'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'}):
         raise BookingTransitionError(f'Booking is {booking.status}; operator milestones cannot advance a terminal booking. Reconciliation may be required.')
-    next_status = status_map.get(target_status)
+    next_status = ASSIGNMENT_BOOKING_STATUS.get(target_status)
     if not next_status or next_status == booking.status:
         return booking
     if next_status not in ALLOWED_STATUS_TRANSITIONS.get(booking.status, []):
