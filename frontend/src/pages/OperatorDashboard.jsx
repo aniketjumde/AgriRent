@@ -49,6 +49,7 @@ export default function OperatorDashboard() {
   const [trackingError, setTrackingError] = useState('');
   const [actionError, setActionError] = useState('');
   const dashboardVersionRef = useRef(0);
+  const dashboardPendingRef = useRef(new Set());
   const geoWatchRef = useRef(null);
   const locationPendingRef = useRef(false);
   const [rejectReason, setRejectReason] = useState('');
@@ -104,6 +105,7 @@ export default function OperatorDashboard() {
   // Fetch Dashboard & Profile
   const loadDashboardData = async () => {
     const version = ++dashboardVersionRef.current;
+    dashboardPendingRef.current.add(version);
     try {
       const res = await apiFetch('/api/operator/dashboard/');
       if (version !== dashboardVersionRef.current) return;
@@ -138,13 +140,18 @@ export default function OperatorDashboard() {
       console.error("Failed to load operator dashboard:", e);
       setDashboardError(e.message || "Unable to load operator jobs. Retry.");
     } finally {
+      dashboardPendingRef.current.delete(version);
       if (version === dashboardVersionRef.current) setLoading(false);
     }
   };
 
   useEffect(() => {
     loadDashboardData();
-    const interval = setInterval(loadDashboardData, 12000);
+    // Do not invalidate a slow in-flight response on every polling tick.
+    // Explicit refreshes after actions still start immediately and supersede it.
+    const interval = setInterval(() => {
+      if (!dashboardPendingRef.current.has(dashboardVersionRef.current)) loadDashboardData();
+    }, 12000);
     return () => { clearInterval(interval); dashboardVersionRef.current += 1; };
   }, []);
 
@@ -905,7 +912,7 @@ export default function OperatorDashboard() {
                         </span>
                       </div>
 
-                      <BookingTimeline assignment={selectedJob} />
+                      <BookingTimeline assignment={job} />
                       <div className="flex gap-4 items-center">
                         <div className="w-16 h-14 rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800 flex-shrink-0 border border-slate-200 dark:border-slate-700">
                           <img

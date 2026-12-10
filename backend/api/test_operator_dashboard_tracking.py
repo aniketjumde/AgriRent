@@ -163,6 +163,35 @@ class OperatorDashboardTrackingTests(TestCase):
         self.profile.refresh_from_db()
         self.assertEqual(self.profile.current_work_status, 'On Job')
 
+    def test_incompatible_unstarted_assignment_does_not_make_operator_busy(self):
+        job = self.job('ACCEPTED', timezone.now() - timedelta(minutes=10))
+        self.client.force_authenticate(self.operator)
+        for booking_status in ('Pending', 'In Transit', 'Arrived', 'In Progress'):
+            with self.subTest(booking_status=booking_status):
+                job.booking.status = booking_status
+                job.booking.save(update_fields=['status'])
+                data = self.client.get('/api/operator/dashboard/').data
+                self.assertEqual(data['active_jobs'], [])
+                self.assertEqual(data['upcoming_jobs'], [])
+                self.assertEqual([item['id'] for item in data['review_jobs']], [job.id])
+                self.assertEqual(data['profile']['current_work_status'], 'Available')
+                self.assertEqual(data['summary']['active_jobs_count'], 0)
+                job.refresh_from_db()
+                self.assertEqual(job.status, 'ACCEPTED')
+
+    def test_reviewed_unstarted_job_does_not_hide_other_physical_work(self):
+        now = timezone.now()
+        reviewed = self.job('ACCEPTED', now - timedelta(minutes=10))
+        reviewed.booking.status = 'In Progress'
+        reviewed.booking.save(update_fields=['status'])
+        physical = self.job('TRAVELLING_TO_FARM', now - timedelta(minutes=10))
+        self.client.force_authenticate(self.operator)
+        data = self.client.get('/api/operator/dashboard/').data
+        self.assertEqual([item['id'] for item in data['review_jobs']], [reviewed.id])
+        self.assertEqual([item['id'] for item in data['active_jobs']], [physical.id])
+        self.assertEqual(data['profile']['current_work_status'], 'On Job')
+        self.assertEqual(data['summary']['active_jobs_count'], 1)
+
     def test_cannot_start_another_job_until_physical_return(self):
         now = timezone.now()
         current = self.job('RETURNING_TO_PICKUP', now - timedelta(hours=3))
