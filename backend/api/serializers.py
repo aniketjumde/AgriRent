@@ -12,6 +12,15 @@ class OperatorProfileSerializer(serializers.ModelSerializer):
     user_id = serializers.IntegerField(source='user.id', read_only=True)
     reliability_score = serializers.FloatField(source='user.reliability_score', read_only=True)
     aadhaar_kyc_status = serializers.CharField(source='user.aadhaar_kyc_status', read_only=True)
+    current_work_status = serializers.SerializerMethodField()
+    total_jobs_completed = serializers.SerializerMethodField()
+
+    def get_current_work_status(self, obj):
+        from .workflow_service import operator_work_status
+        return operator_work_status(obj)
+
+    def get_total_jobs_completed(self, obj):
+        return obj.job_assignments.filter(status='COMPLETED').count()
 
     class Meta:
         model = OperatorProfile
@@ -275,7 +284,12 @@ class OperatorJobAssignmentSerializer(serializers.ModelSerializer):
 
     def get_needs_reconciliation(self, obj):
         from .workflow_service import ACTIVE_ASSIGNMENT_STATUSES, TERMINAL_BOOKING_STATUSES
-        return obj.booking.status in TERMINAL_BOOKING_STATUSES and obj.status in ACTIVE_ASSIGNMENT_STATUSES and not (obj.booking.status == 'Completed' and obj.status in {'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'})
+        from django.utils import timezone
+        if obj.status not in ACTIVE_ASSIGNMENT_STATUSES:
+            return False
+        if obj.booking.equipment_returned_at or (obj.status in {'ACCEPTED', 'REQUESTED'} and obj.booking.end_date <= timezone.now()):
+            return True
+        return obj.booking.status in TERMINAL_BOOKING_STATUSES and not (obj.booking.status == 'Completed' and obj.status in {'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'})
 
     def _request_user_is_participant(self, obj):
         request = self.context.get('request')

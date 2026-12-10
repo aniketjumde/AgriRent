@@ -64,7 +64,9 @@ def schedule_conflicts(profile, booking, *, exclude_assignment_id=None):
     # completed-booking assignments were safely resolved; they remain auditable.
     qs = OperatorJobAssignment.objects.filter(operator=profile, status__in=ACTIVE).exclude(
         booking__status__in=('Cancelled', 'Rejected')).exclude(
-        status='REQUESTED', expires_at__lte=now)
+        status='REQUESTED', expires_at__lte=now).exclude(
+        status='ACCEPTED', booking__end_date__lte=now).exclude(
+        booking__equipment_returned_at__isnull=False)
     if exclude_assignment_id:
         qs = qs.exclude(pk=exclude_assignment_id)
     elif getattr(booking, 'pk', None):
