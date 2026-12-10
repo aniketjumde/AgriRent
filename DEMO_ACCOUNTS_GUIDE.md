@@ -1,40 +1,59 @@
-# Pune local demo accounts
+# Pune local demo: setup and accounts
 
-These credentials are fictional and for an isolated local demo only. Never use them on a public or production deployment. The Quick Access buttons are hidden unless the frontend is started with `VITE_ENABLE_PUNE_DEMO=true`; they fill the sign-in form, they do not authenticate automatically. Point this frontend only at the dedicated demo server.
+Use the fictional credentials below only on a private, isolated development demo. They are public and must never be deployed against production. The Quick Access buttons appear only when the frontend starts or builds with `VITE_ENABLE_PUNE_DEMO=true`. Each button fills the form; press Log In to authenticate.
 
-| Quick Access | Username | Password |
+| Role | Username | Password |
 | --- | --- | --- |
 | Farmer | `demo_farmer_01` | `PuneDemo!2026` |
 | Owner | `demo_owner_01` | `PuneDemo!2026` |
 | Operator | `demo_operator_01` | `PuneDemo!2026` |
 | Admin | `demo_admin` | `PuneDemo!2026` |
 
-Admin is created only when the isolated database has no active superuser. Existing administrators and their passwords are preserved; if a superuser already exists, `demo_admin` may not exist. Use the preserved administrator instead. All other seeded users have the same password: farmers `demo_farmer_01`–`20`, owners `demo_owner_01`–`15`, operators `demo_operator_01`–`30`.
+The seed creates `demo_admin` only if no active superuser exists. Preserved administrators keep their existing passwords; if one already exists, use that account instead. Other seeded accounts are farmers `demo_farmer_01`–`20`, owners `demo_owner_01`–`15`, and operators `demo_operator_01`–`30`, all with the fictional password above.
 
-## Start and reset
+## Initialize the isolated database
 
-With Python dependencies installed and no remote database settings, from the repository root:
+Install Python and frontend dependencies first. Never point the demo command at a remote database; unset any `DATABASE_URL`, `DB_NAME`, `DB_USER`, `DB_HOST`, `DB_PASSWORD` and `DB_PORT` values in the terminal. `AGRIRENT_USE_DEMO_DB=1` with `DEBUG=True` explicitly selects only `backend/demo.sqlite3`; the settings and reset command reject a configured remote DB, a symlinked demo DB or production mode. Do not copy real records into the demo DB.
+
+From the repository root, for a **fresh** local demo:
 
 ```sh
+python3 -m venv .venv
+.venv/bin/pip install -r backend/requirements.txt
+npm ci --prefix frontend
 cd backend
-export AGRIRENT_USE_DEMO_DB=1 DEBUG=True
-python manage.py migrate
-python manage.py reset_seed_pune_demo --confirm-reset-demo
-python manage.py runserver 0.0.0.0:8000
+AGRIRENT_USE_DEMO_DB=1 DEBUG=True ../.venv/bin/python manage.py migrate
+AGRIRENT_USE_DEMO_DB=1 DEBUG=True ../.venv/bin/python manage.py reset_seed_pune_demo --confirm-reset-demo
+cd ..
 ```
 
-In another terminal:
+The last command is destructive to **all app data in the isolated demo database**, not only seeded rows. It creates and checks a consistent SQLite backup in `.demo_backups/` first, preserving admin accounts. It never deletes prior backups. On an existing demo, decide whether to retain its work before deliberately running the reset. Both paths are gitignored; keep backups private. The historical `backend/db.sqlite3` has unclassified records and is not reset or migrated by these commands. The legacy `seed.py` and `seed_demo_accounts.py` are disabled. Historical migrations and legitimate multi-region language/place recognition remain; existing real records are not changed to Pune.
+
+Start the backend from the repo root with:
+
+```sh
+./scripts/run-pune-demo.sh
+```
+
+The script refuses configured database connection variables and a missing/symlinked demo file, sets isolated demo mode, clears inherited Razorpay credentials, and listens on `0.0.0.0:8000`. Set `AGRIRENT_DEMO_BIND=127.0.0.1:8000` for machine-local access. In another terminal:
 
 ```sh
 cd frontend
-npm ci
 VITE_ENABLE_PUNE_DEMO=true npm run dev
 ```
 
-The reset is **destructive to all app data in `backend/demo.sqlite3`**, not merely records created by the seed. It checks its target, backs it up in `.demo_backups/`, preserves admin users and leaves the schema intact. Never put real data in the demo database. The unclassified tracked `backend/db.sqlite3` has not been reset; a local backup was made separately. Neither backup nor demo DB should be committed. The retired `seed.py` and `seed_demo_accounts.py` refuse to run. Browser-local mock mode has been retired rather than silently using obsolete records or simulated payment success. Sign out of any old mock session to use the real API; browser storage is not deleted.
+Vite proxies `/api` to the local backend; set `AGRIRENT_BACKEND_ORIGIN` only if the backend is intentionally elsewhere. Never expose this demo server or its credentials publicly. For deployed sites, do not enable the demo flag. Migration `0030` removes machinery location defaults without altering existing stored coordinates; old/unclassified locations still require a separate audit. Quotes generated before this update must be refreshed.
 
-The seed starts with 20 farmers, 15 owners, 30 operators, 60 listings, and no bookings, assignments or payment records. Operators start offline with no GPS. They must go online with location permission; a location report expires for matching after 15 minutes, so updates are needed. This measures server receipt time, not proof that the device position is genuine. Listings use illustrative type-level images and fictional town-centre coordinates, not verified asset locations. See `DEMO_PUNE_DATA.md` and image credits for details.
+## Machinery location and workflow
 
-Bookings require full upfront verified payment before owner approval. No live payment has been made; automated end-to-end API coverage uses a mocked gateway. Live gateway, actual browser flows, real GPS and production data are not verified by the demo seed.
+In the Owner dashboard, Add New Listing or Edit opens a machinery pickup selector. Search an address and choose a result, use browser GPS, or click/drag the map pin, then review the address/directions. The pin represents the machinery pickup location, not necessarily the owner's current GPS location. A precise, valid point and nonblank address are required; latitude and longitude are saved together. Editing location of a listing with an active booking or outstanding return is blocked. A location edit triggers the existing review process and invalidates previous price quotes through a location consistency check.
 
-Known limitation: the existing owner add-listing form does not collect coordinates and the backend model still has legacy Coimbatore defaults. Seeded Pune listings explicitly provide their own coordinates, but do not use the add-listing form for real locations until this is fixed. Historical migrations, unclassified records, and legitimate multi-region content have not been erased.
+Search and reverse lookup send the query or chosen coordinates to the configured Nominatim provider; map tiles are served by OpenStreetMap. Set a valid identifying `GEOCODING_USER_AGENT` with contact information and follow the provider's usage and privacy policy. Lookups are user-triggered and globally rate-limited. If lookup fails, choose a point and enter the address manually. Browser location permission and a secure context are required for GPS; map/search work independently. An address should be reviewed because reverse geocoding is approximate. The server validates coordinate ranges but cannot verify a location's truth.
+
+Nearby discovery, delivery pricing and nearest qualified operator matching use the saved equipment pickup location. Operators start offline without GPS; matching requires a location report received within 15 minutes, verification, skills, availability, radius and schedule checks. The server cannot prove a device GPS position is genuine. Payment remains 100% upfront before owner approval. No live payment was made; mock-provider tests do not prove provider connectivity. External scheduling is still required for dispatch retries and prepaid expiry.
+
+## Verified locally and remaining limits
+
+The isolated demo was initialized with 20 farmers, 15 owners, 30 operators and 60 Pune-region listings; no historical bookings or payment transactions were seeded. Seed coordinates represent fictional town centres, not actual properties. All listing images are locally served, type-appropriate illustrative photos shared across listings, not photos or model-specific representations of the fictional assets; credits are in `frontend/public/images/demo/CREDITS.txt`.
+
+Chromium browser automation logged in through all four Quick Access buttons and successfully decoded all 60 listing images. It also created and edited one temporary listing via the Owner form, exercising GPS, map, search and reverse lookup; GPS was emulated and geocoding provider responses mocked. The temporary listing was removed afterwards. These checks do not verify external tiles, a real GPS device, the live geocoder, payment provider, or every visual layout. The SQLite API suite passed 140 tests with one PostgreSQL-only test skipped. The original database and backups were not deleted.

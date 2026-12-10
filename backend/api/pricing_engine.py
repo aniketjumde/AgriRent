@@ -37,7 +37,7 @@ def haversine_distance(lat1, lon1, lat2, lon2):
 
 def get_farming_season(target_date=None, region='MH'):
     """
-    Determines current agricultural season in Western India / Maharashtra & Tamil Nadu:
+    Determines the illustrative agricultural season:
     - Kharif (Sowing & Monsoon): June - September (peak sowing, plowing, rotavation)
     - Kharif Harvest / Rabi Sowing: October - November (peak harvesting & sowing)
     - Rabi Growing: December - January (spraying, crop protection, weeding)
@@ -105,7 +105,7 @@ def calculate_local_demand_factor(equipment, start_dt, end_dt, radius_km=35.0):
         eq_lat = float(equipment.location_latitude)
         eq_lng = float(equipment.location_longitude)
     except (ValueError, TypeError):
-        eq_lat, eq_lng = 18.5204, 73.8567
+        raise ValueError('Equipment location is missing or invalid.')
 
     # Find peer machines in radius
     peer_machines = Equipment.objects.filter(

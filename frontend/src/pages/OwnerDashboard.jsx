@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Tractor, Sparkles, Sprout, Plus, Edit2, Check, X, TrendingUp, RefreshCw, Landmark, Calendar, MessageCircle, Send, ShieldAlert, Bell, CheckCircle2, User, ChevronRight } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
+import EquipmentLocationPicker from '../components/EquipmentLocationPicker';
 
 const getFallbackImage = (category) => {
   const cat = String(category || '').trim().toUpperCase();
@@ -71,7 +72,7 @@ export default function OwnerDashboard() {
   const [category, setCategory] = useState('Tractor');
   const [description, setDescription] = useState('');
   const [price, setPrice] = useState(600);
-  const [address, setAddress] = useState('');
+  const [equipmentLocation, setEquipmentLocation] = useState({ latitude: '', longitude: '', address: '' });
   const [imageUrl, setImageUrl] = useState('');
   const [isSubmitLoading, setIsSubmitLoading] = useState(false);
 
@@ -192,7 +193,7 @@ export default function OwnerDashboard() {
     setCategory('Tractor');
     setDescription('');
     setPrice(600);
-    setAddress('');
+    setEquipmentLocation({ latitude: '', longitude: '', address: '' });
     setImageUrl('');
     setShowAddModal(true);
   };
@@ -203,13 +204,18 @@ export default function OwnerDashboard() {
     setCategory(item.category);
     setDescription(item.description);
     setPrice(parseFloat(item.rental_price_per_hour));
-    setAddress(item.address);
+    setEquipmentLocation({ latitude: item.location_latitude ?? '', longitude: item.location_longitude ?? '', address: item.address || '' });
     setImageUrl(item.image_url || '');
     setShowAddModal(true);
   };
 
   const handleAddEditSubmit = async (e) => {
     e.preventDefault();
+    const { latitude, longitude, address } = equipmentLocation;
+    if (latitude === '' || longitude === '' || !Number.isFinite(Number(latitude)) || !Number.isFinite(Number(longitude)) || Math.abs(Number(latitude)) > 90 || Math.abs(Number(longitude)) > 180 || !address.trim()) {
+      alert('Select the machinery location using GPS, search, or the map, and provide its address.');
+      return;
+    }
     setIsSubmitLoading(true);
     try {
       const payload = {
@@ -217,7 +223,9 @@ export default function OwnerDashboard() {
         category,
         description,
         rental_price_per_hour: parseFloat(price),
-        address,
+        address: address.trim(),
+        location_latitude: latitude,
+        location_longitude: longitude,
         image_url: imageUrl || getFallbackImage(category),
       };
 
@@ -1243,17 +1251,7 @@ export default function OwnerDashboard() {
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-400 mb-1.5">Address Location</label>
-                <input
-                  type="text"
-                  required
-                  value={address}
-                  onChange={(e) => setAddress(e.target.value)}
-                  placeholder="e.g. Pune, Maharashtra"
-                  className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-100 focus:outline-none"
-                />
-              </div>
+              <EquipmentLocationPicker location={equipmentLocation} onChange={setEquipmentLocation} />
 
               <div>
                 <label className="block text-xs font-bold text-slate-400 mb-1.5">Image URL (Optional)</label>

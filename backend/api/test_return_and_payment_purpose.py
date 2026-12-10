@@ -11,7 +11,7 @@ class ReturnAndLegacyPaymentsTests(TestCase):
         self.owner = User.objects.create_user(username='return_owner', email='return_o@example.test', role='Owner')
         self.other = User.objects.create_user(username='return_other', email='return_other@example.test', role='Owner')
         self.equipment = Equipment.objects.create(owner=self.owner, title='Tractor', category='Tractor',
-            rental_price_per_hour=500, approval_status='Approved', is_available=True)
+            rental_price_per_hour=500, approval_status='Approved', is_available=True, location_latitude=18.52, location_longitude=73.85, address='Pune')
         now = timezone.now()
         self.booking = Booking.objects.create(farmer=self.farmer, equipment=self.equipment, start_date=now,
             end_date=now + timedelta(hours=2), total_cost=1000, status='Completed', payment_status='Pending')

@@ -436,6 +436,7 @@ class EquipmentDetailView(APIView):
         serializer = EquipmentSerializer(equipment)
         return Response(serializer.data)
 
+    @transaction.atomic
     def put(self, request, pk):
         equipment = self.get_object(request, pk)
         if not equipment:
@@ -443,8 +444,18 @@ class EquipmentDetailView(APIView):
         if equipment.owner != request.user and request.user.role != 'Admin':
             return Response({"error": "Unauthorized change."}, status=status.HTTP_403_FORBIDDEN)
 
+        # Serialize pickup-location edits with booking creation on this equipment.
+        equipment = Equipment.objects.select_for_update().get(pk=equipment.pk)
         serializer = EquipmentSerializer(equipment, data=request.data, partial=True)
         if serializer.is_valid():
+            location_fields = ('location_latitude', 'location_longitude', 'address')
+            location_changed = any(field in serializer.validated_data and
+                getattr(equipment, field) != serializer.validated_data[field] for field in location_fields)
+            if location_changed:
+                from .booking_services import ACTIVE_BOOKING_STATUSES
+                from .reservation_rules import outstanding_machinery
+                if equipment.bookings.filter(status__in=ACTIVE_BOOKING_STATUSES).exists() or outstanding_machinery(equipment).exists():
+                    return Response({'error': 'Location cannot be changed while this equipment has active bookings.'}, status=409)
             reviewable_fields = (
                 'title', 'category', 'description', 'rental_price_per_hour',
                 'location_latitude', 'location_longitude', 'address', 'image_url',
@@ -985,11 +996,9 @@ def weather_forecast_view(request):
     # Determine location name
     location_name = request.query_params.get('location') or request.query_params.get('address')
     if not location_name:
-        # Check proximity to known agricultural regions in Maharashtra / Tamil Nadu
+        # Approximate names for selected agricultural regions
         if abs(lat - 18.5204) < 1.0 and abs(lng - 73.8567) < 1.0:
             location_name = "Pune, Maharashtra"
-        elif abs(lat - 11.0168) < 1.0 and abs(lng - 76.9558) < 1.0:
-            location_name = "Coimbatore, Tamil Nadu"
         elif abs(lat - 19.8762) < 1.5 and abs(lng - 75.3433) < 1.5:
             location_name = "Chhatrapati Sambhajinagar, Maharashtra"
         elif abs(lat - 16.7050) < 1.0 and abs(lng - 74.2433) < 1.0:
@@ -1073,13 +1082,6 @@ def govt_schemes_view(request):
             "title": "PM-KUSUM Scheme (Solar Pump Subsidy)",
             "subsidy": "Up to 60% financial assistance for solar agriculture pump installations",
             "eligibility": "Individual farmers, cooperatives, and village councils",
-            "status": "Active"
-        },
-        {
-            "id": 3,
-            "title": "Tractor & Rotavator Subsidy (Tamil Nadu Govt)",
-            "subsidy": "₹35,000 to ₹85,000 flat subsidy based on machinery HP capacity",
-            "eligibility": "Registered farmers in Tamil Nadu state portal",
             "status": "Active"
         }
     ]

@@ -81,9 +81,9 @@ class Equipment(models.Model):
     category = models.CharField(max_length=50, choices=CATEGORY_CHOICES)
     description = models.TextField()
     rental_price_per_hour = models.DecimalField(max_digits=10, decimal_places=2) # also serves as daily rate if we scale it
-    location_latitude = models.DecimalField(max_digits=9, decimal_places=6, default=11.0168)
-    location_longitude = models.DecimalField(max_digits=9, decimal_places=6, default=76.9558)
-    address = models.CharField(max_length=255, default='Coimbatore, Tamil Nadu')
+    location_latitude = models.DecimalField(max_digits=9, decimal_places=6)
+    location_longitude = models.DecimalField(max_digits=9, decimal_places=6)
+    address = models.CharField(max_length=255)
     APPROVAL_STATUS_CHOICES = (
         ('Pending', 'Pending'),
         ('Approved', 'Approved'),

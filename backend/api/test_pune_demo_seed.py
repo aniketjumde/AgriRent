@@ -43,7 +43,7 @@ class PuneDemoSeedTests(TestCase):
                 self.assertTrue(path.exists(), path)
                 self.assertEqual(path.read_bytes()[:2], b'\xff\xd8')
             else:
-                self.assertTrue(url.startswith('https://upload.wikimedia.org/'))
+                self.fail(f'Demo image must be locally available: {url}')
         login = self.client.post('/api/auth/login/', {'username':self.farmer.username, 'password':PASSWORD}, format='json')
         self.assertEqual(login.status_code, 200, login.data)
 

@@ -13,8 +13,8 @@ from .models import GeocodingRateLimit
 @api_view(['POST'])
 @permission_classes([permissions.IsAuthenticated])
 def geocode_view(request):
-    if request.user.role != 'Farmer':
-        return Response({'error': 'Only Farmers can use farm geocoding.'}, status=403)
+    if request.user.role not in {'Farmer', 'Owner'}:
+        return Response({'error': 'Only Farmers and Owners can use location geocoding.'}, status=403)
     if not hasattr(request.data, 'get'):
         return Response({'error': 'Expected a JSON object.'}, status=400)
     kind = request.data.get('action')

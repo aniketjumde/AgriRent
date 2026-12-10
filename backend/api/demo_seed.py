@@ -20,8 +20,7 @@ MACHINES = [
  ('Seeder', 'Seed drill', 380, '/images/demo/seed-drill.jpg', 'Alan Murray-Rust', 'CC BY-SA 2.0', 'https://commons.wikimedia.org/wiki/File:Seed_drill_-_geograph.org.uk_-_1771557.jpg'),
  ('Sprayer', 'Crop sprayer', 450, '/images/demo/sprayer.jpg', 'Lite-Trac', 'CC BY-SA 3.0', 'https://commons.wikimedia.org/wiki/File:Lite-Trac_Crop_Sprayer.jpg'),
  ('Other Agricultural Machinery', 'Mouldboard plough', 350, '/images/demo/plough.jpg', 'Amanda Slater', 'CC BY-SA 2.0', 'https://commons.wikimedia.org/wiki/File:Valtra_N101_tractor_with_Kverneland_LD_100_plough.jpg'),
- # The Commons-hosted cultivator image is not packaged locally; see the credits/limitations.
- ('Other Agricultural Machinery', 'Field cultivator', 400, 'https://upload.wikimedia.org/wikipedia/commons/a/a2/Field_cultivator%2C_Ohio.jpg', "Daniel X. O'Neil", 'CC BY 2.0', 'https://commons.wikimedia.org/wiki/File:Field_cultivator,_Ohio.jpg'),
+ ('Other Agricultural Machinery', 'Mouldboard plough', 400, '/images/demo/plough.jpg', 'Amanda Slater', 'CC BY-SA 2.0', 'https://commons.wikimedia.org/wiki/File:Valtra_N101_tractor_with_Kverneland_LD_100_plough.jpg'),
 ]
 
 
