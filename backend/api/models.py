@@ -247,6 +247,9 @@ class OperatorJobAssignment(models.Model):
         ('TRAVELLING_TO_FARM', 'TRAVELLING_TO_FARM'),
         ('ARRIVED_AT_FARM', 'ARRIVED_AT_FARM'),
         ('IN_PROGRESS', 'IN_PROGRESS'),
+        ('WORK_COMPLETED', 'WORK_COMPLETED'),
+        ('RETURNING_TO_PICKUP', 'RETURNING_TO_PICKUP'),
+        ('ARRIVED_AT_RETURN', 'ARRIVED_AT_RETURN'),
         ('COMPLETED', 'COMPLETED'),
         ('REJECTED', 'REJECTED'),
         ('CANCELLED', 'CANCELLED'),
@@ -299,7 +302,8 @@ class OperatorJobAssignment(models.Model):
                 fields=['booking'],
                 condition=models.Q(status__in=[
                     'REQUESTED', 'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP',
-                    'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS'
+                    'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS',
+                    'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'
                 ]),
                 name='uniq_active_operator_assignment_booking',
             ),

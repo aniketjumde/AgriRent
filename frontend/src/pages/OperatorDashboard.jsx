@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import OperatorRouteMap from '../components/OperatorRouteMap';
+import BookingTimeline from '../components/BookingTimeline';
 import {
   Tractor, CheckCircle, Clock, MapPin, Navigation, Phone, Shield,
   AlertTriangle, DollarSign, Award, Check, X, RefreshCw, Radio,
@@ -19,6 +20,9 @@ const STATUS_LABELS = {
   TRAVELLING_TO_FARM: { label: 'En Route to Farm', color: 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 border-amber-300' },
   ARRIVED_AT_FARM: { label: 'Arrived at Farm', color: 'bg-teal-100 text-teal-800 dark:bg-teal-950/40 dark:text-teal-300 border-teal-300' },
   IN_PROGRESS: { label: 'Field Operation Active', color: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300 border-emerald-300' },
+  WORK_COMPLETED: { label: 'Work complete — return required', color: 'bg-amber-100 text-amber-800 border-amber-300' },
+  RETURNING_TO_PICKUP: { label: 'Returning machinery', color: 'bg-blue-100 text-blue-800 border-blue-300' },
+  ARRIVED_AT_RETURN: { label: 'Awaiting owner return confirmation', color: 'bg-amber-100 text-amber-800 border-amber-300' },
   COMPLETED: { label: 'Completed', color: 'bg-green-100 text-green-800 dark:bg-green-950/40 dark:text-green-300 border-green-300' },
   REJECTED: { label: 'Declined', color: 'bg-rose-100 text-rose-800 dark:bg-rose-950/40 dark:text-rose-300 border-rose-300' },
   CANCELLED: { label: 'Cancelled', color: 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-300 border-slate-300' }
@@ -306,7 +310,7 @@ export default function OperatorDashboard() {
       if (['COMPLETED', 'CANCELLED'].includes(nextStatus)) stopLocationSharing();
       await loadDashboardData();
     } catch (e) {
-      alert("Status transition failed: " + e.message);
+      setTrackingError(e.message || 'Unable to update the job. Please try again.');
       await loadDashboardData();
     } finally {
       setActionLoading(false);
@@ -375,9 +379,7 @@ export default function OperatorDashboard() {
   const completedJobs = dashboardData?.completed_jobs || [];
   const historyJobs = dashboardData?.history_jobs || [];
   const notifications = dashboardData?.notifications || [];
-  const displayedDistance = trackingData ? trackingData.eta?.distance_km : selectedJob?.estimated_travel_distance_km;
-  const displayedMinutes = trackingData ? trackingData.eta?.minutes : selectedJob?.estimated_arrival_minutes;
-  const toPickup = ['ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP'].includes(selectedJob?.status);
+  const toPickup = ['ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'].includes(selectedJob?.status);
   const waypoint = toPickup ? trackingData?.pickup : trackingData?.destination;
   const validCoordinate = (value, limit) => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value)) && Math.abs(Number(value)) <= limit;
   const hasWaypoint = validCoordinate(waypoint?.latitude, 90) && validCoordinate(waypoint?.longitude, 180);
@@ -889,6 +891,7 @@ export default function OperatorDashboard() {
                         </span>
                       </div>
 
+                      <BookingTimeline assignment={selectedJob} />
                       <div className="flex gap-4 items-center">
                         <div className="w-16 h-14 rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800 flex-shrink-0 border border-slate-200 dark:border-slate-700">
                           <img
@@ -989,27 +992,7 @@ export default function OperatorDashboard() {
                     {trackingError && <p role="alert" className="text-xs text-red-600">{trackingError}</p>}
                     <p className="text-xs text-slate-500">Straight-line map and estimated travel time at 25 km/h; not turn-by-turn navigation. Location sharing requires your permission.</p>
                     {directionsUrl ? <a href={directionsUrl} target="_blank" rel="noopener noreferrer" className="text-xs font-bold text-blue-600">Open directions to {toPickup ? 'pickup' : 'farm'} in Google Maps</a> : <p className="text-xs text-amber-600">Destination coordinates unavailable; directions cannot be opened.</p>}
-                    {/* Last reported ETA Stats */}
-                    <div className="grid grid-cols-3 gap-3 p-4 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-200/80 dark:border-slate-800 text-center">
-                      <div>
-                        <span className="block text-[9px] uppercase font-bold text-slate-400">Current Distance</span>
-                        <strong className="text-sm sm:text-base text-slate-800 dark:text-white font-extrabold">
-                          {displayedDistance == null ? 'Unavailable' : `${displayedDistance} km`}
-                        </strong>
-                      </div>
-                      <div>
-                        <span className="block text-[9px] uppercase font-bold text-slate-400">Estimated Arrival</span>
-                        <strong className="text-sm sm:text-base text-emerald-600 font-extrabold">
-                          {displayedMinutes == null ? 'Unavailable' : `~${displayedMinutes} mins`}
-                        </strong>
-                      </div>
-                      <div>
-                        <span className="block text-[9px] uppercase font-bold text-slate-400">Compensation</span>
-                        <strong className="text-sm sm:text-base text-purple-600 font-extrabold">
-                          ₹{selectedJob.compensation_amount}
-                        </strong>
-                      </div>
-                    </div>
+
                   </div>
 
                   {/* Right Column: Complete 7-Step Workflow Controller */}
@@ -1144,14 +1127,18 @@ export default function OperatorDashboard() {
                         {/* Step 7: Complete Job */}
                         {selectedJob.status === 'IN_PROGRESS' && (
                           <button
-                            onClick={() => handleStatusTransition('COMPLETED', 'Agricultural task completed successfully.')}
+                            onClick={() => handleStatusTransition('WORK_COMPLETED', 'Agricultural task completed successfully.')}
                             disabled={actionLoading}
                             className="w-full py-3 bg-green-600 hover:bg-green-700 text-white rounded-xl font-black text-xs transition-all shadow-md flex items-center justify-center gap-2"
                           >
                             <CheckCircle2 className="w-4 h-4" />
-                            7. Complete Job
+                            7. Complete Work
                           </button>
                         )}
+
+                        {selectedJob.status === 'WORK_COMPLETED' && <button type="button" disabled={actionLoading} onClick={() => handleStatusTransition('RETURNING_TO_PICKUP', 'Return journey started.')} className="w-full py-3 bg-blue-600 text-white rounded-xl font-bold text-xs">8. Start Return Journey</button>}
+                        {selectedJob.status === 'RETURNING_TO_PICKUP' && <button type="button" disabled={actionLoading} onClick={() => handleStatusTransition('ARRIVED_AT_RETURN', 'Arrived at original machinery pickup location.')} className="w-full py-3 bg-blue-600 text-white rounded-xl font-bold text-xs">9. Arrived at Return Location</button>}
+                        {selectedJob.status === 'ARRIVED_AT_RETURN' && <p className="text-xs text-amber-700" role="status">Waiting for the Owner to confirm machinery return.</p>}
 
                         <button
                           onClick={() => openChatForJob(selectedJob)}

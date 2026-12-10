@@ -217,7 +217,7 @@ class JobStatusHistorySerializer(serializers.ModelSerializer):
         )
         return is_participant and assignment.status in {
             'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED',
-            'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS', 'COMPLETED',
+            'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS', 'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN', 'COMPLETED',
         }
 
     def get_operator_lat(self, obj):
@@ -261,7 +261,7 @@ class OperatorJobAssignmentSerializer(serializers.ModelSerializer):
 
     CONTACT_SHARING_STATES = {
         'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED',
-        'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS', 'COMPLETED',
+        'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS', 'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN', 'COMPLETED',
     }
 
     def get_work_duration_seconds(self, obj):
@@ -275,7 +275,7 @@ class OperatorJobAssignmentSerializer(serializers.ModelSerializer):
 
     def get_needs_reconciliation(self, obj):
         from .workflow_service import ACTIVE_ASSIGNMENT_STATUSES, TERMINAL_BOOKING_STATUSES
-        return obj.booking.status in TERMINAL_BOOKING_STATUSES and obj.status in ACTIVE_ASSIGNMENT_STATUSES
+        return obj.booking.status in TERMINAL_BOOKING_STATUSES and obj.status in ACTIVE_ASSIGNMENT_STATUSES and not (obj.booking.status == 'Completed' and obj.status in {'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'})
 
     def _request_user_is_participant(self, obj):
         request = self.context.get('request')

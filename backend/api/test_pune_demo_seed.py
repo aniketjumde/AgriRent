@@ -136,10 +136,14 @@ class PuneDemoSeedTests(TestCase):
             result = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status':'IN_PROGRESS'}, format='json')
             self.assertEqual(result.status_code, 200, result.data)
         with patch('django.utils.timezone.now', return_value=self.start+timedelta(hours=1)):
-            result = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status':'COMPLETED'}, format='json')
+            result = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status':'WORK_COMPLETED'}, format='json')
             self.assertEqual(result.status_code, 200, result.data)
         self.client.force_authenticate(self.farmer)
         self.assertEqual(self.client.post(f'/api/bookings/{booking.id}/verify-service/').status_code, 200)
+        self.client.force_authenticate(self.operator.user)
+        for state in ('RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'):
+            result = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status': state}, format='json')
+            self.assertEqual(result.status_code, 200, result.data)
         self.client.force_authenticate(self.equipment.owner)
         closed = self.client.post(f'/api/bookings/{booking.id}/confirm-return/')
         self.assertEqual(closed.status_code, 200, closed.data)

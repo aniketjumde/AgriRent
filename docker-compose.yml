@@ -46,6 +46,29 @@ services:
       db:
         condition: service_healthy
 
+  workflow-worker:
+    build: ./backend
+    command: python manage.py run_workflow_worker --interval 60
+    restart: unless-stopped
+    volumes:
+      - ./backend:/app
+    environment:
+      - DEBUG=True
+      - DB_NAME=agrirent
+      - DB_USER=agrirent_user
+      - DB_PASSWORD=agrirent_pass
+      - DB_HOST=db
+      - DB_PORT=5432
+      - DJANGO_SECRET_KEY=local-dev-secret-key-change-in-production
+      - RAZORPAY_KEY_ID=${RAZORPAY_KEY_ID:-}
+      - RAZORPAY_KEY_SECRET=${RAZORPAY_KEY_SECRET:-}
+      - RAZORPAY_WEBHOOK_SECRET=${RAZORPAY_WEBHOOK_SECRET:-}
+    depends_on:
+      db:
+        condition: service_healthy
+      backend:
+        condition: service_started
+
   frontend:
     build: ./frontend
     container_name: agrirent_frontend

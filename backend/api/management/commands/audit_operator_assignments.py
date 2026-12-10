@@ -1,6 +1,7 @@
 """Audit legacy terminal-booking / active-assignment mismatches safely."""
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from api.models import Booking, JobStatusHistory, OperatorJobAssignment, OperatorProfile
 from api.workflow_service import ACTIVE_ASSIGNMENT_STATUSES, TERMINAL_BOOKING_STATUSES
@@ -27,13 +28,15 @@ class Command(BaseCommand):
         resolved = False
         pairs = list(OperatorJobAssignment.objects.using(db).filter(
             booking__status__in=TERMINAL_BOOKING_STATUSES, status__in=ACTIVE_ASSIGNMENT_STATUSES,
-        ).order_by('booking_id', 'pk').values_list('booking_id', 'pk'))
+        ).exclude(booking__status='Completed', status__in=['WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN']).order_by('booking_id', 'pk').values_list('booking_id', 'pk'))
         changed = 0
         for booking_id, assignment_id in pairs:
             with transaction.atomic(using=db):
                 booking = Booking.objects.using(db).select_for_update().get(pk=booking_id)
                 assignment = OperatorJobAssignment.objects.using(db).select_for_update().get(pk=assignment_id)
                 if booking.status not in TERMINAL_BOOKING_STATUSES or assignment.status not in ACTIVE_ASSIGNMENT_STATUSES:
+                    continue
+                if booking.status == 'Completed' and assignment.status in {'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'}:
                     continue
                 explicit_resolution = reviewed_id == assignment.pk and booking.status in {'Completed', 'Closed'}
                 action = 'reviewed-cancel' if explicit_resolution else ('manual-review' if booking.status in {'Completed', 'Closed'} else ('cancel' if apply else 'would-cancel'))
@@ -51,7 +54,7 @@ class Command(BaseCommand):
                     assignment.save(using=db, update_fields=['status', 'cancelled_at', 'status_notes'])
                     JobStatusHistory.objects.using(db).create(assignment=assignment, from_status=old, to_status='CANCELLED', note=note)
                     profile = OperatorProfile.objects.using(db).select_for_update().get(pk=assignment.operator_id)
-                    active = OperatorJobAssignment.objects.using(db).filter(operator=profile, status__in=ACTIVE_ASSIGNMENT_STATUSES).exclude(booking__status__in=TERMINAL_BOOKING_STATUSES).exists()
+                    active = OperatorJobAssignment.objects.using(db).filter(operator=profile, status__in=ACTIVE_ASSIGNMENT_STATUSES).filter(~Q(booking__status__in=TERMINAL_BOOKING_STATUSES) | Q(booking__status='Completed', status__in=['WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'])).exists()
                     profile.current_work_status = 'On Job' if active else ('Available' if profile.is_online and profile.is_available else 'Offline')
                     profile.save(using=db, update_fields=['current_work_status', 'updated_at'])
                     changed += 1

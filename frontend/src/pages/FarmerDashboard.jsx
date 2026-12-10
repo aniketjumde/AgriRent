@@ -7,6 +7,7 @@ import MapComponent from '../components/MapComponent';
 import SmartBookingCart from '../components/SmartBookingCart';
 import EquipmentDetailDrawer from '../components/EquipmentDetailDrawer';
 import BookingReviewModal from '../components/BookingReviewModal';
+import BookingTimeline from '../components/BookingTimeline';
 import FarmLocationPicker from '../components/FarmLocationPicker';
 import OperatorRouteMap from '../components/OperatorRouteMap';
 import VoiceBookingModal from '../components/VoiceBookingModal';
@@ -34,6 +35,7 @@ export default function FarmerDashboard() {
 
   const [listings, setListings] = useState([]);
   const [bookings, setBookings] = useState([]);
+  const [workflowError, setWorkflowError] = useState('');
   const [loading, setLoading] = useState(false);
   const [activeSubTab, setActiveSubTab] = useState('listings'); // 'listings', 'my-bookings', 'govt-schemes'
 
@@ -1062,7 +1064,8 @@ export default function FarmerDashboard() {
     try {
       await apiFetch(`/api/bookings/${bookingId}/verify-service/`, { method: 'POST' });
       await loadDashboardData();
-    } catch (error) { alert(`Could not verify service: ${error.message}`); }
+      setWorkflowError('');
+    } catch (error) { setWorkflowError(error.message || 'Could not verify service. Please try again.'); }
   };
 
   const handleCloseBooking = async (bookingId) => {
@@ -2153,6 +2156,7 @@ export default function FarmerDashboard() {
       {activeSubTab === 'my-bookings' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 animate-fade-in">
           
+          {workflowError && <p role="alert" className="lg:col-span-12 p-3 rounded-xl bg-red-50 text-red-700 text-xs">{workflowError} <button className="underline" onClick={() => setWorkflowError('')}>Dismiss</button></p>}
           {/* Bookings log */}
           <div className="lg:col-span-8 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
@@ -2379,6 +2383,7 @@ export default function FarmerDashboard() {
                     </div>
                   </div>
 
+                  <BookingTimeline booking={b} />
                   {/* Booking damage evidence and insurance selection */}
                   {['Approved', 'In Progress', 'Completed'].includes(b.status) && (
                     <div className="border-t border-slate-200/50 dark:border-slate-800/80 pt-4 mt-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">

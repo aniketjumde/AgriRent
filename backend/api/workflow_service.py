@@ -11,6 +11,7 @@ TERMINAL_BOOKING_STATUSES = ('Completed', 'Closed', 'Cancelled', 'Rejected')
 ACTIVE_ASSIGNMENT_STATUSES = (
     'REQUESTED', 'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP',
     'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS',
+    'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN',
 )
 ALLOWED_STATUS_TRANSITIONS = {
     'Pending': ['Approved', 'Rejected', 'Cancelled'],
@@ -58,10 +59,10 @@ def _release_operator_availability(profile):
     # is_available is the operator's preference; schedule conflicts are checked
     # against dated active assignments so non-overlapping work remains eligible.
     now = timezone.now()
-    physical = ('TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS')
+    physical = ('TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS', 'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN')
     active = profile.job_assignments.filter(
         Q(status__in=physical) | Q(status='ACCEPTED', booking__start_date__lte=now, booking__end_date__gt=now)
-    ).exclude(booking__status__in=TERMINAL_BOOKING_STATUSES).exists()
+    ).exclude(booking__status__in=('Closed', 'Cancelled', 'Rejected')).exists()
     if active:
         profile.current_work_status = 'On Job'
     else:
@@ -245,10 +246,11 @@ def sync_booking_status_from_assignment(assignment, target_status, actor_user):
         'TRAVELLING_TO_FARM': 'In Transit',
         'ARRIVED_AT_FARM': 'Arrived',
         'IN_PROGRESS': 'In Progress',
+        'WORK_COMPLETED': 'Completed',
         'COMPLETED': 'Completed',
         'CANCELLED': 'Cancelled',
     }
-    if booking.status in TERMINAL_BOOKING_STATUSES:
+    if booking.status in TERMINAL_BOOKING_STATUSES and not (booking.status == 'Completed' and target_status in {'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'}):
         raise BookingTransitionError(f'Booking is {booking.status}; operator milestones cannot advance a terminal booking. Reconciliation may be required.')
     next_status = status_map.get(target_status)
     if not next_status or next_status == booking.status:
