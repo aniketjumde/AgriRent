@@ -92,10 +92,21 @@ function Get-AgriRentDemoEnvironmentOverrides {
     param([hashtable]$EnvironmentValues = @{})
     $values = @{}
     foreach ($name in $EnvironmentValues.Keys) { $values[$name] = $EnvironmentValues[$name] }
-    # Explicitly discard any inherited or dotenv database and payment secrets.
-    foreach ($name in @('DATABASE_URL', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_HOST', 'DB_PORT',
-                         'RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET')) {
+    # Always discard configured database values. Demo may use test-mode
+    # Razorpay credentials only; never pass live keys to the isolated backend.
+    foreach ($name in @('DATABASE_URL', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_HOST', 'DB_PORT')) {
         $values[$name] = ''
+    }
+    $keyId = Get-AgriRentSetting -Name 'RAZORPAY_KEY_ID' -DefaultValue '' -DotEnvValues $EnvironmentValues
+    if ($keyId.Trim().StartsWith('rzp_test_', [System.StringComparison]::Ordinal)) {
+        foreach ($name in @('RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET')) {
+            $values[$name] = Get-AgriRentSetting -Name $name -DefaultValue '' -DotEnvValues $EnvironmentValues
+        }
+    }
+    else {
+        foreach ($name in @('RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET')) {
+            $values[$name] = ''
+        }
     }
     $values['AGRIRENT_USE_DEMO_DB'] = '1'
     $values['DEBUG'] = 'True'

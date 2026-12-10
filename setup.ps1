@@ -441,7 +441,7 @@ try {
     if (-not $UseConfiguredDatabase) {
         $backendEnvironmentOverrides = Get-AgriRentDemoEnvironmentOverrides -EnvironmentValues $backendEnvironmentOverrides
         $remoteDatabase = $false
-        Write-Host 'Using the isolated local Pune demo database; configured databases and payment credentials are not used.' -ForegroundColor Cyan
+        Write-Host 'Using the isolated local Pune demo database; live payment credentials are not used.' -ForegroundColor Cyan
     }
 
     Write-Host 'Running Django system checks...' -ForegroundColor Cyan
