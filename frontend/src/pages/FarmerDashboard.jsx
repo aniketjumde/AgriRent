@@ -95,7 +95,10 @@ export default function FarmerDashboard() {
   // Booking Modal States (Cooperative splits & Insurance options added)
   const [bookingListing, setBookingListing] = useState(null);
   const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
+  const [bookingTime, setBookingTime] = useState('08:00');
+  const [calendar, setCalendar] = useState(null);
+  const [calendarError, setCalendarError] = useState('');
+  const [selectedAvailability, setSelectedAvailability] = useState(null);
   const [usageHours, setUsageHours] = useState('8');
   const [bookingAcreage, setBookingAcreage] = useState(2);
   const [bookingOperation, setBookingOperation] = useState('Land Preparation');
@@ -393,6 +396,41 @@ export default function FarmerDashboard() {
     } finally { if (version === locationVersion.current) setGeocodeLoading(false); }
   };
 
+  const selectedStart = startDate && bookingTime ? new Date(`${startDate}T${bookingTime}:00`) : null;
+  const selectedEnd = selectedStart && Number(usageHours) > 0 ? new Date(selectedStart.getTime() + Number(usageHours) * 3600000) : null;
+  const hasSchedule = selectedStart && selectedEnd && Number.isFinite(selectedStart.getTime()) && selectedStart > new Date();
+  const calendarEquipmentId = bookingListing?.id || selectedDetailListing?.id;
+  useEffect(() => {
+    let cancelled = false;
+    setCalendar(null);
+    setCalendarError('');
+    if (!calendarEquipmentId || !startDate || !Number(usageHours)) return () => { cancelled = true; };
+    const dayStart = new Date(`${startDate}T00:00:00`);
+    if (!Number.isFinite(dayStart.getTime())) return () => { cancelled = true; };
+    const refresh = () => apiFetch('/api/equipment/calendar/', { method: 'POST', body: JSON.stringify({
+      equipment_id: calendarEquipmentId, day_start: dayStart.toISOString(), duration_hours: Number(usageHours)
+    }) }).then(result => { if (!cancelled) { setCalendar(result); setCalendarError(''); } })
+      .catch(() => { if (!cancelled) { setCalendar(null); setCalendarError('Availability calendar could not be loaded.'); } });
+    refresh();
+    const timer = setInterval(refresh, 30000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [calendarEquipmentId, startDate, usageHours]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setSelectedAvailability(null);
+    let timer;
+    if (calendarEquipmentId && hasSchedule) {
+      const refresh = () => apiFetch('/api/equipment/availability/', {method:'POST', body: JSON.stringify({equipment_id:calendarEquipmentId,
+        start_date:selectedStart.toISOString(), end_date:selectedEnd.toISOString()})})
+        .then(result => { if (!cancelled) setSelectedAvailability(result); })
+        .catch(() => { if (!cancelled) setSelectedAvailability({available:false, message:'Availability could not be checked.'}); });
+      refresh();
+      timer = setInterval(refresh, 30000);
+    }
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [calendarEquipmentId, startDate, bookingTime, usageHours]);
+
   // Fetch nearby inventory only after the Farmer has explicitly supplied a valid location.
   const fetchNearbyEquipment = async (loc = farmerLocation, radius = searchRadiusKm, cat = categoryFilter, maxP = maxPriceFilter, avail = availabilityFilter, sort = sortByFilter) => {
     const version = ++nearbyRequestVersion.current;
@@ -406,7 +444,6 @@ export default function FarmerDashboard() {
       return;
     }
     setNearbyLoading(true);
-    setNearbyListings([]);
     try {
       const params = new URLSearchParams({
         lat: String(lat),
@@ -417,6 +454,7 @@ export default function FarmerDashboard() {
         availability: avail || 'all',
         sort_by: sort || 'distance'
       });
+      if (hasSchedule) { params.set('start_date', selectedStart.toISOString()); params.set('end_date', selectedEnd.toISOString()); }
       const data = await apiFetch(`/api/equipment/nearby/?${params.toString()}`);
       if (version === nearbyRequestVersion.current && data && data.results) {
         setNearbyListings(data.results);
@@ -431,8 +469,11 @@ export default function FarmerDashboard() {
 
   // Trigger nearby fetch whenever filters or location change
   useEffect(() => {
-    fetchNearbyEquipment(farmerLocation, searchRadiusKm, categoryFilter, maxPriceFilter, availabilityFilter, sortByFilter);
-  }, [farmerLocation.latitude, farmerLocation.longitude, searchRadiusKm, categoryFilter, maxPriceFilter, availabilityFilter, sortByFilter]);
+    const refresh = () => fetchNearbyEquipment(farmerLocation, searchRadiusKm, categoryFilter, maxPriceFilter, availabilityFilter, sortByFilter);
+    refresh();
+    const timer = setInterval(refresh, 30000);
+    return () => { clearInterval(timer); nearbyRequestVersion.current += 1; };
+  }, [farmerLocation.latitude, farmerLocation.longitude, searchRadiusKm, categoryFilter, maxPriceFilter, availabilityFilter, sortByFilter, startDate, bookingTime, usageHours]);
 
   // Cart operations
   const handleAddToCart = (item) => {
@@ -760,52 +801,26 @@ export default function FarmerDashboard() {
     };
   }, [activeChatBooking]);
 
-  // Helper: Calculate number of days between two dates
-  const calculateDays = (start, end) => {
-    if (!start || !end) return 0;
-    const diffTime = new Date(end) - new Date(start);
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-    return diffDays > 0 ? diffDays : 0;
-  };
-
-  const bookingDays = calculateDays(startDate, endDate);
-  const quoteStart = startDate ? new Date(`${startDate}T08:00:00`) : null;
-  const quoteEnd = endDate ? new Date(`${endDate}T08:00:00`) : null;
+  const bookingDays = Math.ceil(Number(usageHours) / 24);
+  const quoteStart = selectedStart;
+  const quoteEnd = selectedEnd;
   const quoteFarmerLat = Number(farmerLocation?.latitude);
   const quoteFarmerLng = Number(farmerLocation?.longitude);
   let bookingQuoteInputError = '';
-  if (bookingListing && startDate && endDate) {
-    if (bookingDays <= 0) {
-      bookingQuoteInputError = 'The end date must be at least one day after the start date.';
-    } else if (!hasFarmCoordinates || !Number.isFinite(quoteFarmerLat) || quoteFarmerLat < -90 || quoteFarmerLat > 90 ||
-        !Number.isFinite(quoteFarmerLng) || quoteFarmerLng < -180 || quoteFarmerLng > 180) {
-      bookingQuoteInputError = 'Set a valid farm location before requesting a booking quote.';
-    } else if ((deliveryOption === 'Delivery' || requiresOperator) && !String(farmerLocation?.address || '').trim()) {
-      bookingQuoteInputError = 'Add a farm address before requesting delivery or operator assistance.';
-    } else if (!Number.isFinite(Number(bookingAcreage)) || Number(bookingAcreage) <= 0 || Number(bookingAcreage) > 10000) {
-      bookingQuoteInputError = 'Farm acreage must be greater than zero and no more than 10,000 acres.';
-    } else if (!Number.isFinite(quoteStart?.getTime()) || !Number.isFinite(quoteEnd?.getTime()) || quoteEnd <= quoteStart) {
-      bookingQuoteInputError = 'Choose a valid start and end date.';
-    }
+  if (bookingListing && startDate) {
+    if (!hasSchedule) bookingQuoteInputError = 'Choose a future start time and duration.';
+    else if (!hasFarmCoordinates) bookingQuoteInputError = 'Set a valid farm location before requesting a booking quote.';
+    else if ((deliveryOption === 'Delivery' || requiresOperator) && !String(farmerLocation?.address || '').trim()) bookingQuoteInputError = 'Add a farm address before requesting delivery or operator assistance.';
+    else if (!Number.isFinite(Number(bookingAcreage)) || Number(bookingAcreage) <= 0 || Number(bookingAcreage) > 10000) bookingQuoteInputError = 'Farm acreage must be greater than zero and no more than 10,000 acres.';
   }
-  const bookingQuoteRequestBody = bookingListing && startDate && endDate && bookingDays > 0 && !bookingQuoteInputError
+  const bookingQuoteRequestBody = bookingListing && hasSchedule && !bookingQuoteInputError
     ? {
-        equipment_id: bookingListing.id,
-        start_date: quoteStart.toISOString(),
-        end_date: quoteEnd.toISOString(),
-        rental_type: 'daily',
-        duration: bookingDays,
-        acreage: Number(bookingAcreage),
-        farming_operation: bookingOperation,
-        requires_operator: requiresOperator,
-        delivery_option: deliveryOption,
-        insurance_opt_in: insuranceOptIn,
-        micro_rental_shared: microRentalShared,
-        farmer_lat: quoteFarmerLat,
-        farmer_lng: quoteFarmerLng,
-        farm_address: String(farmerLocation?.address || '').trim()
-      }
-    : null;
+        equipment_id: bookingListing.id, start_date: quoteStart.toISOString(), end_date: quoteEnd.toISOString(),
+        rental_type: 'hourly', duration: Number(usageHours), acreage: Number(bookingAcreage),
+        farming_operation: bookingOperation, requires_operator: requiresOperator, delivery_option: deliveryOption,
+        insurance_opt_in: insuranceOptIn, micro_rental_shared: microRentalShared,
+        farmer_lat: quoteFarmerLat, farmer_lng: quoteFarmerLng, farm_address: String(farmerLocation?.address || '').trim()
+      } : null;
   const bookingQuoteRequestKey = bookingQuoteRequestBody ? JSON.stringify(bookingQuoteRequestBody) : '';
   const currentBookingQuoteState = bookingQuoteState.requestKey === bookingQuoteRequestKey ? bookingQuoteState : null;
   const currentBookingQuote = currentBookingQuoteState?.data || null;
@@ -874,7 +889,7 @@ export default function FarmerDashboard() {
           acreage: currentBookingQuote.acreage,
           farming_operation: currentBookingQuote.farming_operation,
           delivery_option: bookingQuoteRequestBody.delivery_option,
-          notes: `Usage hours/day: ${usageHours}. ${notes}`.trim(),
+          notes: notes.trim(),
           micro_rental_shared: bookingQuoteRequestBody.micro_rental_shared,
           insurance_opt_in: bookingQuoteRequestBody.insurance_opt_in,
           requires_operator: bookingQuoteRequestBody.requires_operator,
@@ -910,7 +925,6 @@ export default function FarmerDashboard() {
 
       setBookingListing(null);
       setStartDate('');
-      setEndDate('');
       setBookingQuoteState({ requestKey: '', data: null, error: '' });
       setAcceptedBookingQuoteId('');
       setBookingAcreage(2);
@@ -1140,9 +1154,9 @@ export default function FarmerDashboard() {
           land_size: landSize,
           farmer_lat: farmerLocation.latitude,
           farmer_lng: farmerLocation.longitude,
-          start_date: new Date(Date.now() + 24 * 3600000).toISOString(),
-          end_date: new Date(Date.now() + 28 * 3600000).toISOString(),
-          duration_hours: 4.0,
+          start_date: hasSchedule ? selectedStart.toISOString() : new Date(Date.now() + 24 * 3600000).toISOString(),
+          end_date: hasSchedule ? selectedEnd.toISOString() : new Date(Date.now() + 28 * 3600000).toISOString(),
+          duration_hours: hasSchedule ? Number(usageHours) : 4.0,
           requires_operator: true
         })
       });
@@ -1311,7 +1325,7 @@ export default function FarmerDashboard() {
     }
   };
 
-  const displaySourceList = nearbyListings.length > 0 ? nearbyListings : listings;
+  const displaySourceList = hasFarmCoordinates ? nearbyListings : listings;
   const filteredListings = displaySourceList.filter(item => {
     const term = searchTerm.toLowerCase();
     const matchesSearch = 
@@ -1325,30 +1339,6 @@ export default function FarmerDashboard() {
     return matchesSearch && matchesCategory && matchesPrice;
   });
 
-  // Helper: generate array of dates for availability calendar preview (next 14 days)
-  const getAvailabilityCalendar = (listingId) => {
-    const calendarDays = [];
-    const listingBookings = bookings.filter(b => b.equipment === listingId && b.status !== 'Rejected' && b.status !== 'Cancelled');
-    
-    for (let i = 0; i < 14; i++) {
-      const date = new Date();
-      date.setDate(date.getDate() + i);
-      const dateString = date.toISOString().split('T')[0];
-      
-      // Check if this date falls within any booking start/end range
-      const isBooked = listingBookings.some(b => {
-        const start = b.start_date.split('T')[0];
-        const end = b.end_date.split('T')[0];
-        return dateString >= start && dateString <= end;
-      });
-      
-      calendarDays.push({
-        dateLabel: date.toLocaleDateString([], { month: 'short', day: 'numeric' }),
-        isBooked
-      });
-    }
-    return calendarDays;
-  };
 
   return (
     <div className="max-w-7xl mx-auto px-4 py-8 space-y-8 font-sans">
@@ -1809,6 +1799,10 @@ export default function FarmerDashboard() {
                 />
               </div>
 
+              <label className="text-xs font-bold text-slate-600">Booking date <input aria-label="Booking date" type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="ml-1 p-2 rounded-lg border" /></label>
+              <label className="text-xs font-bold text-slate-600">Start time <input aria-label="Search start time" type="time" step="3600" value={bookingTime} onChange={e => setBookingTime(e.target.value)} className="ml-1 p-2 rounded-lg border" /></label>
+              <label className="text-xs font-bold text-slate-600">Hours <input aria-label="Booking duration in hours" type="number" min="1" max="2160" value={usageHours} onChange={e => setUsageHours(e.target.value)} className="ml-1 p-2 rounded-lg border w-20" /></label>
+              <span className="text-xs text-slate-500">{hasSchedule ? 'Availability for selected period' : 'Choose a future schedule for accurate availability'}</span>
               {/* Availability Filter */}
               <select
                 value={availabilityFilter}
@@ -1851,7 +1845,7 @@ export default function FarmerDashboard() {
 
             {/* listings catalog grid */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              {loading ? (
+              {(loading || (hasFarmCoordinates && nearbyLoading)) ? (
                 // Listings Skeleton loader
                 [1, 2, 3].map(i => (
                   <div key={i} className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-850 rounded-2xl overflow-hidden p-5 shadow-sm space-y-4 animate-pulse">
@@ -1885,11 +1879,11 @@ export default function FarmerDashboard() {
                       
                       {/* Availability status overlay */}
                       <span className={`absolute bottom-3 left-3 px-2 py-0.5 rounded text-[9px] font-extrabold uppercase shadow-sm ${
-                        item.is_available 
+                        item.effective_available
                           ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-400'
                           : 'bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-450'
                       }`}>
-                        {item.is_available ? 'Available' : 'Currently Busy'}
+                        {hasSchedule ? (item.availability_status || 'Checking') : 'Select schedule'}
                       </span>
                     </div>
 
@@ -1897,11 +1891,11 @@ export default function FarmerDashboard() {
                       <div className="flex justify-between items-start">
                         <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">{item.category}</span>
                         <span className={`px-1.5 py-0.5 rounded text-[8px] font-black uppercase ${
-                          item.is_available 
+                          item.effective_available
                             ? 'bg-emerald-100/70 text-emerald-750 dark:bg-emerald-950/40 dark:text-emerald-400'
                             : 'bg-amber-100/70 text-amber-750 dark:bg-amber-950/40 dark:text-amber-400'
                         }`}>
-                          {item.is_available ? 'Available' : 'Busy'}
+                          {hasSchedule ? (item.availability_status || 'Checking') : 'Select schedule'}
                         </span>
                       </div>
                       <h3 className="font-bold text-sm sm:text-base text-slate-800 dark:text-slate-100 leading-tight">{item.title}</h3>
@@ -1941,7 +1935,7 @@ export default function FarmerDashboard() {
                         Details & Rates
                       </button>
                       <button
-                        disabled={item.effective_available === false || item.is_available === false}
+                        disabled={item.is_available === false}
                         onClick={(e) => {
                           e.stopPropagation();
                           setDrawerEquipment(item);
@@ -2091,7 +2085,7 @@ export default function FarmerDashboard() {
                   <div className="flex justify-between">
                     <span>Listing Status:</span>
                     <strong className={selectedDetailListing.is_available ? "text-emerald-600" : "text-amber-500"}>
-                      {selectedDetailListing.is_available ? "Available Now" : "Currently Busy"}
+                      {selectedAvailability?.status || 'Select schedule'}
                     </strong>
                   </div>
                   <div className="flex justify-between">
@@ -2115,26 +2109,23 @@ export default function FarmerDashboard() {
               <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
                 <h3 className="text-xs font-black uppercase text-slate-400 tracking-wider flex items-center gap-1.5">
                   <CalendarDays className="w-4 h-4 text-emerald-600" />
-                  Availability Calendar (Next 14 Days)
+                  Availability Calendar (Hourly Starts)
                 </h3>
                 
-                <div className="grid grid-cols-2 gap-2 text-[10px] font-bold">
-                  {getAvailabilityCalendar(selectedDetailListing.id).map((day, idx) => (
-                    <div 
-                      key={idx} 
-                      className={`p-2.5 rounded-lg border text-center flex justify-between items-center ${
-                        day.isBooked 
-                          ? 'bg-red-50 border-red-200 text-red-700 dark:bg-red-950/20 dark:border-red-900/60 dark:text-red-400' 
-                          : 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950/20 dark:border-emerald-900/60 dark:text-emerald-400'
-                      }`}
-                    >
-                      <span>{day.dateLabel}</span>
-                      <span className="text-[8px] px-1.5 py-0.5 rounded font-black uppercase bg-white dark:bg-slate-900 shadow-sm">
-                        {day.isBooked ? 'Busy' : 'Free'}
-                      </span>
-                    </div>
-                  ))}
-                </div>
+                <label className="text-xs font-bold">Choose date <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="ml-2 p-2 border rounded-lg" /></label>
+                {!startDate && <p className="text-xs text-slate-500">Choose a date to view hourly start slots for the selected duration.</p>}
+                {calendarError && <p role="alert" className="text-xs text-red-600">{calendarError}</p>}
+                {startDate && !calendar && !calendarError && <p className="text-xs">Loading availability…</p>}
+                {calendar && <>
+                  <p className="text-xs text-slate-500">{usageHours} hour booking · {calendar.transport_buffer_minutes} minute turnaround. Availability is rechecked when booking.</p>
+                  <div className="grid grid-cols-3 gap-2 text-[10px] font-bold max-h-64 overflow-y-auto">
+                    {calendar.slots.map(slot => <button type="button" key={slot.start} disabled={!slot.available} onClick={() => setBookingTime(new Date(slot.start).toLocaleTimeString('en-GB', {hour:'2-digit', minute:'2-digit'}))} className={`p-2 rounded-lg border ${slot.available ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700 opacity-60'}`}>
+                      {new Date(slot.start).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})} · {slot.status}
+                    </button>)}
+                  </div>
+                  {selectedAvailability?.next_available_start ? <p className="text-xs">Next available for selected time: {new Date(selectedAvailability.next_available_start).toLocaleString()}</p> : selectedAvailability && !selectedAvailability.available ? <p className="text-xs text-amber-700">No reliable next time until return or maintenance is resolved.</p> : null}
+                </>}
+
               </div>
 
               {/* Machine Health Passport & IoT Predictive Maintenance */}
@@ -2849,6 +2840,8 @@ export default function FarmerDashboard() {
       {drawerEquipment && (
         <EquipmentDetailDrawer
           equipment={drawerEquipment}
+          initialStart={hasSchedule ? `${startDate}T${bookingTime}` : ''}
+          initialHours={hasSchedule ? Number(usageHours) : 4}
           userLocation={farmerLocation}
           onClose={() => setDrawerEquipment(null)}
           onAddToCart={handleAddToCart}
@@ -3482,30 +3475,17 @@ export default function FarmerDashboard() {
                 </div>
               </div>
 
-              {/* Start/End date pickers */}
               <div className="grid grid-cols-2 gap-3 text-xs">
-                <div>
-                  <label className="block font-bold text-slate-450 mb-1.5">Start Date</label>
-                  <input
-                    type="date"
-                    required
-                    value={startDate}
-                    onChange={(e) => setStartDate(e.target.value)}
-                    className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-450 mb-1.5">End Date</label>
-                  <input
-                    type="date"
-                    required
-                    value={endDate}
-                    onChange={(e) => setEndDate(e.target.value)}
-                    className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none"
-                  />
-                </div>
+                <label className="font-bold">Start Date<input type="date" required value={startDate} onChange={e => setStartDate(e.target.value)} className="w-full p-2.5 rounded-xl border" /></label>
+                <label className="font-bold">Start Time<select required value={bookingTime} onChange={e => setBookingTime(e.target.value)} className="w-full p-2.5 rounded-xl border">
+                  {Array.from({length:24}, (_, hour) => {
+                    const value = `${String(hour).padStart(2, '0')}:00`;
+                    const slot = calendar?.slots?.[hour];
+                    return <option key={value} value={value} disabled={!!slot && !slot.available}>{value}{slot ? ` — ${slot.status}` : ''}</option>;
+                  })}
+                </select></label>
               </div>
-
+              {selectedAvailability && <p className="text-xs text-slate-500">{selectedAvailability.available ? 'Selected period is available.' : selectedAvailability.next_available_start ? `${selectedAvailability.status}. Next available: ${new Date(selectedAvailability.next_available_start).toLocaleString()}` : (selectedAvailability.message || 'No reliable next time until return or maintenance is resolved.')}</p>}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <div>
                   <label className="block font-bold text-slate-450 mb-1.5">Farm acreage (acres)</label>
@@ -3545,17 +3525,11 @@ export default function FarmerDashboard() {
 
               {/* Usage Hours Selector */}
               <div className="text-xs">
-                <label className="block font-bold text-slate-450 mb-1.5">Requested usage hours per day</label>
-                <p className="text-[10px] text-slate-400 mb-1">Scheduling note only; the server quote determines the amount.</p>
-                <select
-                  value={usageHours}
+                <label className="block font-bold text-slate-450 mb-1.5">Booking duration</label>
+                <p className="text-[10px] text-slate-400 mb-1">The machine is reserved for this many hours; the server quote determines the amount.</p>
+                <input type="number" min="1" max="2160" step="1" required value={usageHours}
                   onChange={(e) => setUsageHours(e.target.value)}
-                  className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none"
-                >
-                  <option value="4">4 Hours (Half Day)</option>
-                  <option value="8">8 Hours (Standard Full Day)</option>
-                  <option value="12">12 Hours (Extended Shift)</option>
-                </select>
+                  className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none" />
               </div>
 
               {/* Delivery Option */}
@@ -3694,7 +3668,7 @@ export default function FarmerDashboard() {
                     )}
                   </>
                 )}
-                <p className="text-[10px] text-slate-500">Submitting creates a booking request for Owner approval; it does not collect payment or create escrow or insurance coverage.</p>
+                <p className="text-[10px] text-slate-500">Submitting holds the slot for checkout. Full verified payment is required before the owner can review the request; insurance coverage is not guaranteed.</p>
               </div>
 
               <div className="flex gap-3 pt-2">
@@ -3707,7 +3681,7 @@ export default function FarmerDashboard() {
                 </button>
                 <button
                   type="submit"
-                  disabled={bookingLoading || bookingQuoteLoading || bookingDays <= 0 ||
+                  disabled={bookingLoading || bookingQuoteLoading || bookingDays <= 0 || !selectedAvailability?.available ||
                     Boolean(currentBookingQuote && !currentBookingQuote.is_available) ||
                     Boolean(currentBookingQuote?.is_available && acceptedBookingQuoteId !== currentBookingQuote.quote_id)}
                   className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs shadow-md disabled:opacity-50"
@@ -3981,11 +3955,8 @@ export default function FarmerDashboard() {
             const requestedStart = new Date(parsedData.booking_date || '');
             const validStart = Number.isFinite(requestedStart.getTime()) ? requestedStart : new Date(Date.now() + 24 * 3600000);
             validStart.setHours(8, 0, 0, 0);
-            const requestedEnd = new Date(validStart);
-            requestedEnd.setDate(requestedEnd.getDate() + 1);
             const toDateInput = (value) => `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
             setStartDate(toDateInput(validStart));
-            setEndDate(toDateInput(requestedEnd));
             setBookingAcreage(Number(landSize) > 0 ? Number(landSize) : 2);
             setBookingOperation(taskType || 'Land Preparation');
             setBookingQuoteState({ requestKey: '', data: null, error: '' });

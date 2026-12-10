@@ -8,7 +8,7 @@ from rest_framework.response import Response
 from django.db.models import Q
 
 from .models import Equipment, Booking, OperatorProfile
-from .reservation_rules import conflicting_reservations
+from .reservation_rules import conflicting_reservations, availability as schedule_status, next_available, buffer_delta
 from .booking_services import (
     BookingWorkflowError, quote_snapshot_for_request,
 )
@@ -120,14 +120,9 @@ def nearby_equipment_view(request):
         if radius_km and dist > radius_km:
             continue
 
-        # Check booking slot conflicts
-        is_slot_conflicted = False
-        if start_date and end_date:
-            conflicts = conflicting_reservations(eq, start_date, end_date).exists()
-            if conflicts:
-                is_slot_conflicted = True
-
-        effective_available = eq.is_available and not is_slot_conflicted
+        availability_status = schedule_status(eq, preview_start, preview_end)
+        effective_available = availability_status == 'Available'
+        is_slot_conflicted = not effective_available and eq.is_available
 
         if availability == 'available' and not effective_available:
             continue
@@ -148,6 +143,9 @@ def nearby_equipment_view(request):
         data['distance_km'] = dist
         data['is_slot_conflicted'] = is_slot_conflicted
         data['effective_available'] = effective_available
+        data['availability_status'] = availability_status
+        data['availability_start'] = preview_start.isoformat()
+        data['availability_end'] = preview_end.isoformat()
         data['rental_price_per_day'] = daily_rate
         data['operator_available'] = (online_operators_count > 0)
         data['operator_charge_per_hour'] = 150.0
@@ -336,6 +334,9 @@ def check_equipment_availability_view(request):
     if not equipment.is_available:
         return Response({
             "available": False,
+            "status": "Under Maintenance",
+            "next_available_start": None,
+            "next_available_end": None,
             "equipment_id": equipment.id,
             "equipment_title": equipment.title,
             "reason": "MAINTENANCE_OR_UNAVAILABLE",
@@ -344,8 +345,14 @@ def check_equipment_availability_view(request):
 
     conflicts = conflicting_reservations(equipment, start_dt, end_dt)
     has_conflict = conflicts.exists()
+    current_status = schedule_status(equipment, start_dt, end_dt)
+    suggestion = next_available(equipment, start_dt, end_dt) if has_conflict else start_dt
     return Response({
         "available": not has_conflict,
+        "status": current_status,
+        "next_available_start": suggestion.isoformat() if suggestion else None,
+        "next_available_end": (suggestion + (end_dt - start_dt)).isoformat() if suggestion else None,
+        "transport_buffer_minutes": int(buffer_delta().total_seconds() / 60),
         "equipment_id": equipment.id,
         "equipment_title": equipment.title,
         "start_date": start_dt.isoformat(),
@@ -355,3 +362,37 @@ def check_equipment_availability_view(request):
         "conflicts": [],
         "message": "Equipment is available for the selected dates." if not has_conflict else "The requested dates conflict with a reservation or a machine not yet returned."
     }, status=status.HTTP_200_OK)
+
+
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+def equipment_calendar_view(request):
+    """Hourly start options for one day; never expose booking identities."""
+    if request.user.role not in {'Farmer', 'Owner', 'Admin'}:
+        return Response({'error': 'Not authorized.'}, status=403)
+    if not hasattr(request.data, 'get'):
+        return Response({'error': 'Calendar request body must be a JSON object.'}, status=400)
+    try:
+        from datetime import datetime
+        equipment = Equipment.objects.get(pk=int(request.data.get('equipment_id')), approval_status='Approved')
+        day_start = datetime.fromisoformat(str(request.data.get('day_start')).replace('Z', '+00:00'))
+        hours = float(request.data.get('duration_hours'))
+        if timezone.is_naive(day_start) or not math.isfinite(hours) or not 0 < hours <= 24 * 90:
+            raise ValueError()
+        if day_start < timezone.now() - timedelta(days=1) or day_start > timezone.now() + timedelta(days=366):
+            raise ValueError()
+    except (Equipment.DoesNotExist, TypeError, ValueError, OverflowError):
+        return Response({'error': 'Provide an approved equipment ID, timezone-aware day_start and valid duration (up to 90 days).'}, status=400)
+    if request.user.role == 'Owner' and equipment.owner_id != request.user.id:
+        return Response({'error': 'Not authorized.'}, status=403)
+    slots = []
+    for hour in range(24):
+        start = day_start + timedelta(hours=hour)
+        end = start + timedelta(hours=hours)
+        status_text = schedule_status(equipment, start, end) if start > timezone.now() else 'Past'
+        slots.append({'start': start.isoformat(), 'end': end.isoformat(), 'status': status_text,
+                      'available': status_text == 'Available'})
+    suggested = next_available(equipment, max(day_start, timezone.now() + timedelta(minutes=1)),
+                               max(day_start, timezone.now() + timedelta(minutes=1)) + timedelta(hours=hours))
+    return Response({'slots': slots, 'next_available_start': suggested.isoformat() if suggested else None,
+                     'transport_buffer_minutes': int(buffer_delta().total_seconds() / 60)})

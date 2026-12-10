@@ -269,3 +269,6 @@ GEOCODING_USER_AGENT = os.environ.get('GEOCODING_USER_AGENT', 'AgriRent/1.0 (htt
 # Reservation and owner-response timeouts for new prepaid bookings.
 BOOKING_PAYMENT_HOLD_MINUTES = int(os.environ.get('BOOKING_PAYMENT_HOLD_MINUTES', '15'))
 BOOKING_APPROVAL_TIMEOUT_HOURS = int(os.environ.get('BOOKING_APPROVAL_TIMEOUT_HOURS', '24'))
+
+# Minimum turnaround between machinery bookings, including transportation.
+EQUIPMENT_TRANSPORT_BUFFER_MINUTES = int(os.environ.get('EQUIPMENT_TRANSPORT_BUFFER_MINUTES', '30'))

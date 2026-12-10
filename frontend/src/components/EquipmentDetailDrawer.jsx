@@ -7,6 +7,8 @@ export default function EquipmentDetailDrawer(props) {
 
 function EquipmentDetailContent({
   equipment,
+  initialStart,
+  initialHours,
   userLocation,
   onClose,
   onAddToCart,
@@ -16,12 +18,13 @@ function EquipmentDetailContent({
   const [farmingOperation, setFarmingOperation] = useState('Land Preparation / Plowing');
   const [acreage, setAcreage] = useState(2.0);
   const [rentalType, setRentalType] = useState('hourly'); // 'hourly' or 'daily'
-  const [duration, setDuration] = useState(4); // hours or days
+  const [duration, setDuration] = useState(initialHours || 4); // hours or days
   const [startDate, setStartDate] = useState(() => {
+    if (initialStart) return initialStart;
     const d = new Date();
     d.setDate(d.getDate() + 1);
     d.setHours(8, 0, 0, 0);
-    return d.toISOString().slice(0, 16);
+    return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}T08:00`;
   });
   const [requiresOperator, setRequiresOperator] = useState(false);
   const [deliveryOption, setDeliveryOption] = useState('Pickup'); // 'Pickup' or 'Delivery'
@@ -498,6 +501,7 @@ function EquipmentDetailContent({
             {quoteData && quoteData.is_available === false && (
               <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-300">
                 {quoteData.conflict_message || 'The selected equipment or time slot is unavailable.'}
+                {quoteData.next_available_start && <span> Next available: {new Date(quoteData.next_available_start).toLocaleString()}</span>}
               </div>
             )}
 
