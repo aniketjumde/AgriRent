@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import BookingTimeline from '../components/BookingTimeline';
+import OperatorActiveJob from '../components/OperatorActiveJob';
 import {
   Tractor, CheckCircle, DollarSign, Check, RefreshCw, Radio, ChevronRight,
   User, CheckCircle2, Bell, Settings, LayoutDashboard, History, Activity,
@@ -275,6 +276,7 @@ export default function OperatorDashboard() {
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, badge: null },
     { id: 'profile', label: 'My Profile', icon: User, badge: profile?.verification_status === 'Verified' ? '✓' : '!' },
     { id: 'requests', label: 'Job Requests', icon: Radio, badge: newRequests.length > 0 ? newRequests.length : null, alert: newRequests.length > 0 },
+    { id: 'active-job', label: 'Active Job & Live Tracking', icon: Activity, badge: null },
     { id: 'history', label: 'Job History', icon: History, badge: null },
     { id: 'earnings', label: 'Compensation & Performance', icon: DollarSign, badge: null },
     { id: 'notifications', label: 'Notifications', icon: Bell, badge: notifications.length > 0 ? notifications.length : null },
@@ -388,6 +390,8 @@ export default function OperatorDashboard() {
         {/* RIGHT CONTENT PANEL */}
         <div className="lg:col-span-9 space-y-8">
           
+          {activeSection === 'active-job' && <OperatorActiveJob onChanged={loadDashboardData} />}
+
           {/* SECTION 1: DASHBOARD OVERVIEW */}
           {activeSection === 'dashboard' && (
             <div className="space-y-8">
