@@ -8,6 +8,8 @@ export default function SmartBookingCart({
   onClearCart,
   onProceedToCheckout,
   onValidateCart,
+  onUseSuggestion,
+  notice,
   validating = false,
   validationResult = null
 }) {
@@ -68,6 +70,7 @@ export default function SmartBookingCart({
         </div>
       </div>
 
+      {notice && <p role="status" className="mx-4 mt-3 p-3 rounded-lg bg-amber-50 text-amber-800 text-xs">{notice}</p>}
       {/* Cart Content */}
       <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
         {cartItems.length === 0 ? (
@@ -99,6 +102,12 @@ export default function SmartBookingCart({
                     <span>{conflict}</span>
                   </div>
                 )}
+
+                {conflict && item.next_available_start && <div className="mb-3 text-xs text-amber-800">
+                  Next available: {new Date(item.next_available_start).toLocaleString()}{' '}
+                  <button type="button" disabled={validating} className="font-bold underline" onClick={() => onUseSuggestion(item)}>Use suggested time</button>
+                </div>}
+                {conflict && !item.next_available_start && <p className="mb-3 text-xs text-amber-800">No reliable time is available yet. Please try again later or choose another machine.</p>}
 
                 {/* Top Item Summary */}
                 <div className="flex items-start justify-between gap-3">

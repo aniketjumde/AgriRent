@@ -36,17 +36,15 @@ def outstanding_machinery(equipment):
 def conflicting_reservations(equipment, start, end):
     now = timezone.now()
     buffer = buffer_delta()
-    # Before planned return, the machine is reserved only through its scheduled
-    # end; overdue physical possession has no safe estimated release time.
+    # Pending/approved reservations block their buffered window. A machine
+    # already out also blocks until its planned return, or indefinitely once
+    # overdue; a confirmed return releases that physical hold immediately.
     overlap = (Q(status__in=ACTIVE, start_date__lt=end + buffer, end_date__gt=start - buffer)
                & ~Q(status__in=OUT, equipment_returned_at__isnull=False))
-    completed_unreturned = Q(status='Completed', requires_return_confirmation=True, equipment_returned_at__isnull=True,
-                             start_date__lt=end + buffer, end_date__gt=start - buffer)
-    physical = (Q(status__in=OUT, equipment_returned_at__isnull=True) |
-                Q(status='Completed', requires_return_confirmation=True, equipment_returned_at__isnull=True)) & Q(end_date__gt=max(now, start - buffer))
-    overdue = (Q(status__in=OUT, equipment_returned_at__isnull=True) |
-               Q(status='Completed', requires_return_confirmation=True, equipment_returned_at__isnull=True)) & Q(end_date__lte=now)
-    return live_reservations(equipment).filter(overlap | completed_unreturned | physical | overdue)
+    unreturned = (Q(status__in=OUT) | Q(status='Completed', requires_return_confirmation=True)) & Q(equipment_returned_at__isnull=True)
+    physical_hold = unreturned & (Q(end_date__gt=max(now, start - buffer)) | Q(end_date__lte=now))
+    return live_reservations(equipment).filter(overlap | physical_hold)
+
 
 
 def availability(equipment, start, end):

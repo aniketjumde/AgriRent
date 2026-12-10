@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import FarmLocationPicker from './FarmLocationPicker';
+import { localMinuteAtOrAfter } from './bookingTime';
 import { getFallbackImage, handleImageError } from './machineryImages';
 import { X, CheckCircle, Shield, Award, Fuel, MapPin, Star, Calendar, Clock, Truck, UserCheck, AlertCircle, ShoppingBag, RefreshCw, Zap } from 'lucide-react';
 
@@ -443,9 +444,9 @@ function EquipmentDetailContent({
                 {quoteData.conflict_message || 'The selected equipment or time slot is unavailable.'}
                 {quoteData.next_available_start && <div>Next available: {new Date(quoteData.next_available_start).toLocaleString()}
                   <button type="button" className="ml-2 underline font-bold" onClick={() => {
-                    const date = new Date(quoteData.next_available_start);
-                    setStartDate(new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16));
+                    setStartDate(localMinuteAtOrAfter(quoteData.next_available_start));
                   }}>Use suggested time</button></div>}
+                {!quoteData.next_available_start && <div>No reliable next time is available yet. Please choose another machine or check again later.</div>}
               </div>
             )}
 

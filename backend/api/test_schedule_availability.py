@@ -99,6 +99,40 @@ class ScheduleAvailabilityTests(TestCase):
         self.assertEqual(later_booking.status_code, 201, later_booking.data)
         self.assertTrue(later_booking.data['payment_before_approval'])
 
+    def test_inactive_and_returned_bookings_do_not_block_new_reservation(self):
+        for status in ('Cancelled', 'Rejected', 'Closed', 'Completed'):
+            self.reserve(status=status, requires_return_confirmation=True, equipment_returned_at=timezone.now())
+        self.reserve(status='Pending', payment_before_approval=True,
+                     payment_hold_expires_at=timezone.now()-timedelta(minutes=1))
+        self.reserve(status='Pending', payment_before_approval=True, payment_status='Captured',
+                     owner_approval_deadline=timezone.now()-timedelta(minutes=1))
+        body = self.payload(self.start, self.end)
+        self.assertFalse(conflicting_reservations(self.eq, self.start, self.end).exists())
+        self.assertTrue(self.client.post('/api/equipment/availability/', body, format='json').data['available'])
+        quote = self.client.post('/api/pricing/quote/', body, format='json').data
+        self.assertTrue(quote['is_available'])
+        result = self.client.post('/api/bookings/', {'equipment': self.eq.id, 'quote_id': quote['quote_id']}, format='json')
+        self.assertEqual(result.status_code, 201, result.data)
+        self.assertFalse(self.client.post('/api/equipment/availability/', body, format='json').data['available'])
+
+    def test_conflict_suggestions_and_stale_quote_are_actionable(self):
+        body = self.payload(self.start, self.end)
+        stale = self.client.post('/api/pricing/quote/', body, format='json').data
+        booking = self.reserve(end=self.end+timedelta(seconds=30))
+        availability_result = self.client.post('/api/equipment/availability/', body, format='json').data
+        quote = self.client.post('/api/pricing/quote/', body, format='json').data
+        cart = self.client.post('/api/cart/validate/', {'items':[body]}, format='json').data
+        expected = (booking.end_date+timedelta(minutes=30)).isoformat()
+        self.assertEqual(availability_result['next_available_start'], expected)
+        self.assertEqual(quote['next_available_start'], expected)
+        self.assertEqual(cart['items'][0]['next_available_start'], expected)
+        rejected = self.client.post('/api/bookings/', {'equipment':self.eq.id, 'quote_id':stale['quote_id']}, format='json')
+        self.assertEqual(rejected.status_code, 409, rejected.data)
+        self.assertEqual(rejected.data['code'], 'slot_unavailable')
+        self.assertEqual(rejected.data['equipment_id'], self.eq.id)
+        self.assertEqual(rejected.data['next_available_start'], expected)
+        self.assertEqual(Booking.objects.count(), 1)
+
     def test_buffer_cancellation_expiry_and_maintenance(self):
         booking = self.reserve()
         self.assertFalse(conflicting_reservations(self.eq, self.end+timedelta(minutes=30), self.end+timedelta(hours=2)).exists())

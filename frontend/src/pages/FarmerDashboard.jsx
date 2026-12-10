@@ -1,3 +1,4 @@
+import { localMinuteAtOrAfter } from '../components/bookingTime';
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Search, Filter, Compass, Tractor, Bot, HelpCircle, MessageCircle, Mic, Star, Sparkles, X, Calendar, MapPin, RefreshCw, Send, Check, Info, ShieldAlert, ShoppingBag, Truck, CalendarDays, ArrowLeft, Bookmark, Clock, FileText, Receipt, CheckCircle2 } from 'lucide-react';
@@ -116,6 +117,7 @@ export default function FarmerDashboard() {
   });
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [validatingCart, setValidatingCart] = useState(false);
+  const [cartNotice, setCartNotice] = useState('');
   const [drawerEquipment, setDrawerEquipment] = useState(null);
   const [paymentLoadingId, setPaymentLoadingId] = useState(null);
   const [paymentReceiptModal, setPaymentReceiptModal] = useState(null);
@@ -144,6 +146,7 @@ export default function FarmerDashboard() {
   const [aiLoading, setAiLoading] = useState(false);
   // Step 8: AI Booking Review Modal state
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
+  const [reviewBookingError, setReviewBookingError] = useState(null);
   const [selectedReviewMatch, setSelectedReviewMatch] = useState(null);
   const [aiMatchResults, setAiMatchResults] = useState(null);
   const [aiMatchLoading, setAiMatchLoading] = useState(false);
@@ -461,9 +464,10 @@ export default function FarmerDashboard() {
     }
   };
 
-  const handleValidateCart = async () => {
-    if (cartItems.length === 0) return;
-    if (!hasFarmCoordinates) { alert('Select a valid farm location before validating the cart.'); return; }
+  const handleValidateCart = async (items = cartItems) => {
+    if (!Array.isArray(items)) items = cartItems;
+    if (items.length === 0) return;
+    if (!hasFarmCoordinates) { setCartNotice('Select a valid farm location before checking the cart.'); return; }
     setValidatingCart(true);
     try {
       const res = await apiFetch('/api/cart/validate/', {
@@ -472,27 +476,40 @@ export default function FarmerDashboard() {
           farmer_lat: farmerLocation.latitude,
           farmer_lng: farmerLocation.longitude,
           farm_address: farmerLocation.address || '',
-          items: cartItemsForLocation(cartItems, farmerLocation)
+          items: cartItemsForLocation(items, farmerLocation)
         })
       });
 
       if (res && res.items) {
         setCartItems(res.items.map((vi, idx) => ({
-          ...cartItems[idx],
+          ...items[idx],
           ...vi,
           conflict_warning: vi.conflict_warning
         })));
         if (!res.valid) {
-          alert("Some items in your cart have schedule conflicts. Please review alerts.");
+          setCartNotice('Some selected times are unavailable. Choose a suggested time below.');
         } else {
-          alert("All cart equipment rates and slot availability verified successfully!");
+          setCartNotice('Availability and prices updated. Please review before continuing.');
         }
       }
     } catch (e) {
-      alert("Cart validation error: " + e.message);
+      setCartNotice(e.message || 'Could not check availability. Please try again.');
     } finally {
       setValidatingCart(false);
     }
+  };
+
+  const handleUseCartSuggestion = (item) => {
+    if (!item.next_available_start || validatingCart) return;
+    const start = new Date(localMinuteAtOrAfter(item.next_available_start));
+    const duration = new Date(item.end_date).getTime() - new Date(item.start_date).getTime();
+    if (!Number.isFinite(start.getTime()) || !Number.isFinite(duration) || duration <= 0) return;
+    const items = cartItems.map(entry => entry.id === item.id ? {
+      ...entry, start_date: start.toISOString(), end_date: new Date(start.getTime() + duration).toISOString(),
+      conflict_warning: 'Checking this time…', next_available_start: null, quote_id: null
+    } : entry);
+    setCartItems(items);
+    void handleValidateCart(items);
   };
 
   const handleProceedCartCheckout = async () => {
@@ -512,7 +529,7 @@ export default function FarmerDashboard() {
       });
 
       if (!valRes.valid) {
-        alert("Some items have conflicting reservations or updated pricing. Please review your cart before confirming.");
+        setCartNotice('Some selected times are unavailable. Choose a suggested time below.');
         if (valRes.items) {
           setCartItems(valRes.items.map((item, index) => ({
             ...cartItems[index],
@@ -585,8 +602,11 @@ export default function FarmerDashboard() {
       if (e.message?.toLowerCase().includes('unauthorized') || e.message?.toLowerCase().includes('credentials')) {
         alert("Your session has expired or you are not logged in. Please log in again to confirm your booking.");
         navigate('/login');
+      } else if (e.data?.code === 'slot_unavailable') {
+        await handleValidateCart(cartItems);
+        setCartNotice('A time was just booked by someone else. Please choose another time.');
       } else {
-        alert("Checkout booking error: " + e.message);
+        setCartNotice(e.message || 'Could not complete this booking. Please try again.');
       }
     } finally {
       setValidatingCart(false);
@@ -894,7 +914,13 @@ export default function FarmerDashboard() {
       if (data.payment_before_approval) await handlePayWithRazorpay(data);
       loadDashboardData();
     } catch (err) {
-      alert('Booking failed: ' + err.message);
+      if (err.data?.code === 'slot_unavailable') {
+        setSelectedAvailability({ available: false, status: 'Busy', message: err.message, next_available_start: err.data.next_available_start });
+        setAcceptedBookingQuoteId('');
+        setBookingQuoteState({ requestKey: bookingQuoteRequestKey, data: null, error: err.message });
+      } else {
+        setBookingQuoteState({ requestKey: bookingQuoteRequestKey, data: null, error: err.message || 'Could not book this machinery. Please try again.' });
+      }
     } finally {
       setBookingLoading(false);
     }
@@ -1171,11 +1197,13 @@ export default function FarmerDashboard() {
       acreage: landSize || 2.0
     };
 
+    setReviewBookingError(null);
     setSelectedReviewMatch(matchPayload);
     setReviewModalOpen(true);
   };
 
   const handleOpenReviewForRecommendation = (rec) => {
+    setReviewBookingError(null);
     setSelectedReviewMatch({
       ...rec,
       farming_operation: taskType || 'Land Preparation',
@@ -1221,7 +1249,7 @@ export default function FarmerDashboard() {
       if (res.payment_before_approval) await handlePayWithRazorpay(res);
       loadDashboardData();
     } catch (e) {
-      alert("Booking creation error: " + e.message);
+      setReviewBookingError({ message: e.message || 'Could not book this machinery. Please try again.', next_available_start: e.data?.next_available_start || null });
     } finally {
       setValidatingCart(false);
     }
@@ -2825,7 +2853,9 @@ export default function FarmerDashboard() {
               onRemoveItem={handleRemoveCartItem}
               onClearCart={handleClearCart}
               onProceedToCheckout={handleProceedCartCheckout}
-              onValidateCart={handleValidateCart}
+              onValidateCart={() => handleValidateCart()}
+              onUseSuggestion={handleUseCartSuggestion}
+              notice={cartNotice}
               validating={validatingCart}
             />
           </div>
@@ -3445,8 +3475,7 @@ export default function FarmerDashboard() {
               </div>
               {selectedAvailability && <p className="text-xs text-slate-500">{selectedAvailability.available ? 'Selected period is available.' : selectedAvailability.next_available_start ? `${selectedAvailability.status}. Next available: ${new Date(selectedAvailability.next_available_start).toLocaleString()}` : (selectedAvailability.message || 'No reliable next time until return or maintenance is resolved.')}</p>}
               {selectedAvailability && !selectedAvailability.available && selectedAvailability.next_available_start && <button type="button" className="text-xs font-bold underline text-blue-700" onClick={() => {
-                const date = new Date(selectedAvailability.next_available_start);
-                const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString();
+                const local = localMinuteAtOrAfter(selectedAvailability.next_available_start);
                 setStartDate(local.slice(0, 10)); setBookingTime(local.slice(11, 16));
               }}>Use suggested time</button>}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -3456,7 +3485,7 @@ export default function FarmerDashboard() {
                     type="number"
                     min="0.01"
                     max="10000"
-                    step="0.1"
+                    step="0.01"
                     required
                     value={bookingAcreage}
                     onChange={(e) => setBookingAcreage(e.target.value)}
@@ -3901,6 +3930,8 @@ export default function FarmerDashboard() {
         loading={validatingCart}
         apiFetch={apiFetch}
         farmLocation={farmerLocation}
+        submissionError={reviewBookingError}
+        onClearSubmissionError={() => setReviewBookingError(null)}
       />
 
       {/* Voice Booking launcher */}

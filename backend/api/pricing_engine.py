@@ -367,5 +367,5 @@ def generate_equipment_quote(
         "availability_status": availability_status,
         "next_available_start": suggested.isoformat() if suggested else None,
         "has_conflict": conflicts,
-        "conflict_message": f"Selected period: {availability_status}." if availability_status != "Available" else None
+        "conflict_message": ("This machinery is under maintenance." if not equipment.is_available else "This time is already booked. Please choose another time.") if availability_status != "Available" else None
     }

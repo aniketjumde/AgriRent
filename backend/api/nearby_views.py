@@ -286,6 +286,7 @@ def validate_cart_booking_view(request):
                 'item_total': breakdown['estimated_total'],
                 'is_available': available,
                 'has_conflict': quote['has_conflict'],
+                'next_available_start': quote['next_available_start'],
                 'conflict_warning': quote['conflict_message'],
             })
     except BookingWorkflowError as exc:
