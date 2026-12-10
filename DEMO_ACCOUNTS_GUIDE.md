@@ -1,6 +1,6 @@
 # Pune local demo: setup and accounts
 
-Use the fictional credentials below only on a private, isolated development demo. They are public and must never be deployed against production. The Quick Demo Access cards appear only in the Vite development server when started with `VITE_ENABLE_PUNE_DEMO=true` and connected to the explicitly selected isolated demo database. Each card signs in immediately using the normal authentication flow. Production builds exclude the cards even if the flag is set.
+Use the fictional credentials below only on a private, isolated development demo. They are public and must never be deployed against production. The Quick Demo Accounts cards appear only in the Vite development server when started with `VITE_ENABLE_PUNE_DEMO=true` and connected to the explicitly selected isolated demo database. Each card signs in immediately using the normal authentication flow. Production builds exclude the cards even if the flag is set.
 
 | Role | Email | Password |
 | --- | --- | --- |

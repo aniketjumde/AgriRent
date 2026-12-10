@@ -153,7 +153,7 @@ export default function LoginPage({ onNavigate }) {
           {import.meta.env.DEV && import.meta.env.VITE_ENABLE_PUNE_DEMO === 'true' && demoAccounts && (
             <section aria-labelledby="quick-demo-heading" className="pt-4 border-t border-slate-200/60 dark:border-slate-800/60">
               <div className="flex items-center justify-between gap-2 mb-3">
-                <h3 id="quick-demo-heading" className="text-xs font-bold text-slate-500 uppercase tracking-wider">Quick Demo Access</h3>
+                <h3 id="quick-demo-heading" className="text-xs font-bold text-slate-500 uppercase tracking-wider">Quick Demo Accounts</h3>
                 <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">Pune · local demo</span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
