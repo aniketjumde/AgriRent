@@ -35,14 +35,14 @@ class QuickDemoAccessTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn('no-store', response['Cache-Control'])
         accounts = response.data['accounts']
-        self.assertEqual(len(accounts), 66)
-        self.assertEqual({role: sum(account['role'] == role for account in accounts) for role in ('Farmer', 'Owner', 'Operator', 'Admin')},
-                         {'Farmer': 20, 'Owner': 15, 'Operator': 30, 'Admin': 1})
+        self.assertEqual(len(accounts), 15)
+        self.assertEqual({role: sum(account['role'] == role for account in accounts) for role in ('Farmer', 'Owner', 'Operator')},
+                         {'Farmer': 5, 'Owner': 5, 'Operator': 5})
         for account in accounts:
             with self.subTest(username=account['username']):
                 self.assertTrue(account['available'])
                 self.assertIn('Pune', account['location'])
-                login = self.client.post('/api/auth/login/', {'identifier': account['email'], 'password': account['password']}, format='json')
+                login = self.client.post('/api/auth/login/', {'identifier': account['username'], 'password': account['password']}, format='json')
                 self.assertEqual(login.status_code, 200, login.data)
                 self.assertEqual(login.data['user']['role'], account['role'])
                 self.assertEqual(login.data['user']['username'], account['username'])
@@ -52,16 +52,16 @@ class QuickDemoAccessTests(TestCase):
         farmer.set_password('Different-password!'); farmer.save()
         User.objects.filter(username='demo_owner_01').update(is_active=False)
         User.objects.filter(username='demo_operator_01').delete()
-        User.objects.filter(username='demo_admin').update(is_superuser=False)
         response = self.request_enabled()
         accounts = {account['username']: account for account in response.data['accounts']}
-        for username in ('demo_farmer_01', 'demo_owner_01', 'demo_operator_01', 'demo_admin'):
+        for username in ('demo_farmer_01', 'demo_owner_01', 'demo_operator_01'):
             with self.subTest(username=username):
                 account = accounts[username]
                 self.assertFalse(account['available'])
                 self.assertNotIn('password', account)
                 self.assertNotIn('email', account)
         self.assertTrue(accounts['demo_farmer_02']['available'])
+        self.assertNotIn('demo_admin', accounts)
 
     def test_endpoint_refuses_production_and_non_demo_databases(self):
         for debug, mode, db_name, vendor in [

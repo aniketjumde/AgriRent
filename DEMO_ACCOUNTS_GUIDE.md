@@ -9,7 +9,7 @@ Use the fictional credentials below only on a private, isolated development demo
 | Operator | `demo_operator_01@example.test` | `PuneDemo!2026` |
 | Admin | `demo_admin@example.test` | `PuneDemo!2026` |
 
-The seed creates `demo_admin` only if no active superuser exists. Preserved administrators keep their existing passwords; if the seeded admin is absent or has changed credentials, its card is disabled and you should use the preserved administrator account through the normal login form. The server checks that each account exists and its displayed email and password authenticate before enabling its card. Other seeded accounts are farmers `demo_farmer_01`–`20`, owners `demo_owner_01`–`15`, and operators `demo_operator_01`–`30`, all with the fictional password above.
+The seed creates `demo_admin` only if no active superuser exists. Preserved administrators keep their existing passwords; if the seeded admin is absent or has changed credentials, use the preserved administrator account through the normal login form. The server checks that each listed account exists and its displayed email and password authenticate before making it selectable. The Login Page's Quick Demo section lists 15 one-click-to-fill identities (the first five seeded Farmers, five Owners, and five Operators), grouped by role. Other seeded accounts remain available in the demo database: farmers `demo_farmer_01`–`20`, owners `demo_owner_01`–`15`, and operators `demo_operator_01`–`30`, all with the fictional password above.
 
 ## Initialize the isolated database
 

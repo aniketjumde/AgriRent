@@ -20,7 +20,7 @@ export default function LoginPage({ onNavigate }) {
   const [demoSearch, setDemoSearch] = useState('');
   const [demoRole, setDemoRole] = useState('All');
   const [showAllDemoAccounts, setShowAllDemoAccounts] = useState(false);
-  const [demoLoggingIn, setDemoLoggingIn] = useState('');
+  const [selectedDemoUsername, setSelectedDemoUsername] = useState('');
   const demoEnabled = import.meta.env.DEV && import.meta.env.VITE_ENABLE_PUNE_DEMO === 'true';
 
   useEffect(() => { apiFetchRef.current = apiFetch; }, [apiFetch]);
@@ -56,22 +56,18 @@ export default function LoginPage({ onNavigate }) {
       .some(value => String(value || '').toLowerCase().includes(query));
     return matchesRole && matchesSearch;
   });
+  const demoGroups = ['Farmer', 'Owner', 'Operator'].map(role => ({
+    role,
+    accounts: visibleDemoAccounts.filter(account => account.role === role),
+  })).filter(group => group.accounts.length > 0);
   const featuredDemoAccounts = ['Farmer', 'Operator', 'Owner'].map(role => demoAccounts?.find(account => account.role === role && account.available)).filter(Boolean);
 
-  const handleDemoLogin = async (account) => {
-    if (!account.available || loading) return;
+  const selectDemoAccount = account => {
+    if (!account?.available) return;
+    setIdentifier(account.username);
+    setPassword(account.password);
+    setSelectedDemoUsername(account.username);
     setErrorMsg('');
-    setLoading(true);
-    setDemoLoggingIn(account.username);
-    try {
-      await login(account.email, account.password);
-      // AppContent routes the authenticated user's role to its dashboard.
-    } catch (e) {
-      setErrorMsg(e.message || 'Demo login failed. Please retry or use the login form.');
-    } finally {
-      setLoading(false);
-      setDemoLoggingIn('');
-    }
   };
 
   const handleSubmit = async (e) => {
@@ -130,7 +126,7 @@ export default function LoginPage({ onNavigate }) {
                 type="text"
                 required
                 value={identifier}
-                onChange={(e) => setIdentifier(e.target.value)}
+                onChange={(e) => { setIdentifier(e.target.value); setSelectedDemoUsername(''); }}
                 placeholder="Enter username or email address"
                 className="w-full pl-10 pr-4 py-3 text-sm rounded-xl bg-slate-100 dark:bg-slate-800 focus:outline-none focus:ring-1 focus:ring-emerald-500 text-slate-800 dark:text-slate-100"
               />
@@ -149,7 +145,7 @@ export default function LoginPage({ onNavigate }) {
                 type={showPassword ? "text" : "password"}
                 required
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => { setPassword(e.target.value); setSelectedDemoUsername(''); }}
                 placeholder="Enter your password"
                 className="w-full pl-10 pr-10 py-3 text-sm rounded-xl bg-slate-100 dark:bg-slate-800 focus:outline-none focus:ring-1 focus:ring-emerald-500 text-slate-800 dark:text-slate-100"
               />
@@ -199,9 +195,9 @@ export default function LoginPage({ onNavigate }) {
               {demoAccounts && <>
                 <div className="grid grid-cols-3 gap-2">
                   {featuredDemoAccounts.map(account => (
-                    <button key={account.role} type="button" disabled={loading} onClick={() => handleDemoLogin(account)} className="min-w-0 rounded-xl border border-emerald-200 bg-emerald-50/70 px-2 py-2.5 text-center hover:border-emerald-500 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-900 dark:bg-emerald-950/30 dark:hover:bg-emerald-950/60">
+                    <button key={account.role} type="button" disabled={!account.available} aria-pressed={selectedDemoUsername === account.username} onClick={() => selectDemoAccount(account)} className={`min-w-0 rounded-xl border px-2 py-2.5 text-center transition-colors disabled:opacity-40 ${selectedDemoUsername === account.username ? 'border-emerald-600 bg-emerald-100 ring-1 ring-emerald-500' : 'border-emerald-200 bg-emerald-50/70 hover:border-emerald-500 hover:bg-emerald-100 dark:border-emerald-900 dark:bg-emerald-950/30 dark:hover:bg-emerald-950/60'}`}>
                       <span className="block truncate text-[10px] font-bold text-emerald-800 dark:text-emerald-300">{account.display_name || account.username}</span>
-                      <span className="mt-0.5 block text-[10px] text-slate-500">{demoLoggingIn === account.username ? 'Signing in…' : account.role === 'Owner' ? 'Equipment Owner' : account.role}</span>
+                      <span className="mt-0.5 block text-[10px] text-slate-500">{account.role === 'Owner' ? 'Equipment Owner' : account.role}</span>
                     </button>
                   ))}
                 </div>
@@ -216,25 +212,27 @@ export default function LoginPage({ onNavigate }) {
                       <input value={demoSearch} onChange={event => setDemoSearch(event.target.value)} placeholder="Search username, email, role, or area" aria-label="Search demo accounts" className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-xs dark:border-slate-700 dark:bg-slate-900" />
                     </label>
                     <div className="flex flex-wrap gap-1" role="group" aria-label="Filter demo accounts by role">
-                      {['All', 'Farmer', 'Owner', 'Operator', 'Admin'].map(role => <button type="button" key={role} aria-pressed={demoRole === role} onClick={() => setDemoRole(role)} className={`rounded-lg px-2 py-1.5 text-[10px] font-semibold ${demoRole === role ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}`}>{role}</button>)}
+                      {['All', 'Farmer', 'Owner', 'Operator'].map(role => <button type="button" key={role} aria-pressed={demoRole === role} onClick={() => setDemoRole(role)} className={`rounded-lg px-2 py-1.5 text-[10px] font-semibold ${demoRole === role ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}`}>{role}</button>)}
                     </div>
                   </div>
                   <p className="text-[10px] text-slate-500">Showing {visibleDemoAccounts.length} of {demoAccounts.length} seeded accounts.</p>
-                  <div className="max-h-64 space-y-1 overflow-y-auto rounded-xl border border-slate-200 p-1.5 dark:border-slate-800" aria-live="polite">
-                    {visibleDemoAccounts.length ? visibleDemoAccounts.map(account => (
-                      <div key={`${account.role}-${account.username}`} className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-slate-800/60">
-                        <div className="min-w-0">
-                          <p className="truncate text-[11px] font-semibold text-slate-800 dark:text-slate-100">{account.display_name || account.username} <span className="font-normal text-slate-500">· {account.role === 'Owner' ? 'Owner' : account.role}</span></p>
-                          <p className="truncate text-[10px] text-slate-500">{account.available ? account.email : 'Credentials unavailable'} · {account.location || 'Pune region (demo)'}</p>
+                  <div className="max-h-64 space-y-3 overflow-y-auto rounded-xl border border-slate-200 p-2 dark:border-slate-800" aria-live="polite">
+                    {demoGroups.length ? demoGroups.map(group => (
+                      <section key={group.role} aria-label={`${group.role} demo accounts`}>
+                        <h4 className="mb-1 px-1 text-[10px] font-bold uppercase tracking-wide text-slate-500">{group.role === 'Owner' ? 'Equipment Owners' : `${group.role}s`} ({group.accounts.length})</h4>
+                        <div className="space-y-1">
+                          {group.accounts.map(account => (
+                            <button key={account.username} type="button" disabled={!account.available} aria-pressed={selectedDemoUsername === account.username} onClick={() => selectDemoAccount(account)} className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left disabled:cursor-not-allowed disabled:opacity-40 ${selectedDemoUsername === account.username ? 'bg-emerald-100 ring-1 ring-emerald-500 dark:bg-emerald-950/50' : 'bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/60 dark:hover:bg-slate-800'}`}>
+                              <span className="min-w-0"><span className="block truncate text-[11px] font-semibold text-slate-800 dark:text-slate-100">{account.display_name || account.username}</span><span className="block truncate text-[10px] text-slate-500">{account.available ? `${account.username} · ${account.email}` : 'Credentials unavailable'}</span></span>
+                              <span className="shrink-0 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">{account.available ? 'Select' : 'Unavailable'}</span>
+                            </button>
+                          ))}
                         </div>
-                        <button type="button" disabled={loading || !account.available} onClick={() => handleDemoLogin(account)} className="shrink-0 rounded-md bg-emerald-600 px-2.5 py-1.5 text-[10px] font-bold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40">
-                          {demoLoggingIn === account.username ? 'Signing in…' : account.available ? 'Sign in' : 'Unavailable'}
-                        </button>
-                      </div>
+                      </section>
                     )) : <p className="p-4 text-center text-xs text-slate-500">No Pune demo accounts match this search.</p>}
                   </div>
                 </div>}
-                <p className="mt-2 text-[10px] text-slate-500">Fictional accounts for the isolated local demo. Sign-in buttons use only server-verified credentials.</p>
+                <p className="mt-2 text-[10px] text-slate-500">Selecting an account fills the login form; credentials are server-verified for this isolated local demo.</p>
               </>}
             </section>
           )}

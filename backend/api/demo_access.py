@@ -12,7 +12,7 @@ from .demo_seed import DEMO_ACCOUNT_ROLES, PASSWORD
 from .models import User
 
 
-DEMO_ADMIN = ('Admin', 'demo_admin')
+QUICK_DEMO_ACCOUNTS_PER_ROLE = 5
 
 
 def demo_access_enabled():
@@ -35,9 +35,8 @@ def demo_access_view(request):
         identities = [
             (role, f'{prefix}{number:02d}')
             for role, prefix, count in DEMO_ACCOUNT_ROLES
-            for number in range(1, count + 1)
+            for number in range(1, min(count, QUICK_DEMO_ACCOUNTS_PER_ROLE) + 1)
         ]
-        identities.append(DEMO_ADMIN)
 
         accounts = []
         for role, username in identities:
