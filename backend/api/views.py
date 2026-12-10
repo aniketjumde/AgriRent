@@ -580,7 +580,7 @@ class BookingListCreateView(APIView):
         try:
             booking = create_booking_from_quote(request.user, request.data)
         except BookingWorkflowError as exc:
-            return Response({"error": str(exc.detail)}, status=exc.status_code)
+            return Response(exc.response_data() if hasattr(exc, "response_data") else {"error": str(exc.detail)}, status=exc.status_code)
         except Exception:
             return Response({"error": "Booking could not be created. Please retry with a fresh quote."}, status=status.HTTP_400_BAD_REQUEST)
         return Response(BookingSerializer(booking, context={'request': request}).data, status=status.HTTP_201_CREATED)
@@ -599,7 +599,7 @@ class BookingBatchCreateView(APIView):
         try:
             bookings = create_bookings_from_quotes(request.user, request.data.get('items'))
         except BookingWorkflowError as exc:
-            return Response({"error": str(exc.detail)}, status=exc.status_code)
+            return Response(exc.response_data() if hasattr(exc, "response_data") else {"error": str(exc.detail)}, status=exc.status_code)
         except Exception:
             return Response({"error": "Booking batch was rolled back. Refresh quotes and retry."}, status=status.HTTP_400_BAD_REQUEST)
         return Response(BookingSerializer(bookings, many=True, context={'request': request}).data, status=status.HTTP_201_CREATED)

@@ -115,7 +115,10 @@ export const AuthProvider = ({ children }) => {
           errData = { error: `Server returned HTTP ${response.status}: ${response.statusText || 'Error'}` };
         }
         const errorMsg = errData.error || errData.detail || (typeof errData === 'object' ? Object.values(errData).flat().join(' ') : JSON.stringify(errData));
-        throw new Error(errorMsg);
+        const error = new Error(errorMsg);
+        error.status = response.status;
+        error.data = errData;
+        throw error;
       }
 
       if (response.status === 204) return null;

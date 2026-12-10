@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { localMinuteAtOrAfter } from './bookingTime';
 import {
   X, ShieldCheck, UserCheck, Calendar, Clock, MapPin, Sparkles, CreditCard, RefreshCw
 } from 'lucide-react';
@@ -10,14 +11,16 @@ export default function BookingReviewModal({
   onConfirmBooking,
   loading,
   apiFetch,
-  farmLocation
+  farmLocation, submissionError, onClearSubmissionError
 }) {
   const equipment = matchData?.equipment;
   const match_metrics = matchData?.match_metrics;
   const estimated_costs = matchData?.estimated_costs;
   const distance_km = matchData?.distance_km;
-  const start_date = matchData?.start_date;
-  const end_date = matchData?.end_date;
+  const [suggestedWindow, setSuggestedWindow] = useState(null);
+  useEffect(() => { setSuggestedWindow(null); }, [isOpen, matchData]);
+  const start_date = suggestedWindow?.start || matchData?.start_date;
+  const end_date = suggestedWindow?.end || matchData?.end_date;
   const farming_operation = matchData?.farming_operation;
   const duration_hours = matchData?.duration_hours;
   const acreage = matchData?.acreage;
@@ -76,7 +79,15 @@ export default function BookingReviewModal({
   const currentQuoteState = quoteState.requestKey === quoteRequestKey ? quoteState : null;
   const quoteData = currentQuoteState?.data || null;
   const quoteLoading = Boolean(quoteRequestKey && !currentQuoteState);
-  const quoteError = quoteInputError || currentQuoteState?.error || expiredQuoteNotice;
+  const quoteError = submissionError?.message || quoteInputError || currentQuoteState?.error || expiredQuoteNotice;
+  const suggestedStart = submissionError ? submissionError.next_available_start : (!quoteData?.is_available ? quoteData?.next_available_start : null);
+  const useSuggestedTime = () => {
+    const next = new Date(localMinuteAtOrAfter(suggestedStart));
+    const duration = end.getTime() - start.getTime();
+    setSuggestedWindow({ start: next.toISOString(), end: new Date(next.getTime() + duration).toISOString() });
+    setAcceptedQuoteId('');
+    onClearSubmissionError?.();
+  };
 
   useEffect(() => {
     if (!quoteRequestKey || !apiFetch) return undefined;
@@ -233,7 +244,7 @@ export default function BookingReviewModal({
               <span className="text-slate-400 block font-bold text-[10px]">SCHEDULE WINDOW</span>
               <div className="font-bold text-slate-800 dark:text-white flex items-center gap-1.5">
                 <Calendar className="w-3.5 h-3.5 text-emerald-600" />
-                {start_date ? new Date(start_date).toLocaleDateString() : 'Today'}
+                {start_date ? new Date(start_date).toLocaleString() : 'Not selected'}
               </div>
               <div className="text-slate-500 text-[11px] flex items-center gap-1.5">
                 <Clock className="w-3.5 h-3.5 text-slate-400" />
@@ -271,6 +282,11 @@ export default function BookingReviewModal({
           {quoteError && (
             <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-300">
               {quoteError}
+              {suggestedStart && <div className="mt-1">Next available: {new Date(suggestedStart).toLocaleString()}{' '}
+                <button type="button" className="underline font-bold" onClick={useSuggestedTime}>Use suggested time</button>
+              </div>}
+              {!suggestedStart && (submissionError || (quoteData && !quoteData.is_available)) && <p className="mt-1">No reliable next time is available yet. Please choose another machine or check again later.</p>}
+              {submissionError && !suggestedStart && <button type="button" className="block mt-1 underline font-bold" onClick={() => { onClearSubmissionError?.(); setQuoteVersion(v => v + 1); }}>Refresh availability</button>}
             </div>
           )}
           {quoteData?.quote_expires_at && (
@@ -334,7 +350,7 @@ export default function BookingReviewModal({
               type="checkbox"
               checked={Boolean(quoteData?.quote_id && acceptedQuoteId === quoteData.quote_id)}
               onChange={(event) => setAcceptedQuoteId(event.target.checked ? quoteData?.quote_id || '' : '')}
-              disabled={!quoteData?.quote_id || !quoteData?.is_available || quoteLoading}
+              disabled={Boolean(submissionError) || !quoteData?.quote_id || !quoteData?.is_available || quoteLoading}
               className="w-4 h-4 mt-0.5 text-emerald-600 rounded"
             />
             <span className="text-[11px] text-slate-500 leading-tight">
@@ -353,7 +369,7 @@ export default function BookingReviewModal({
           </button>
           <button
             onClick={handleProceed}
-            disabled={loading || quoteLoading || !quoteData?.quote_id || !quoteData?.is_available || acceptedQuoteId !== quoteData?.quote_id}
+            disabled={loading || Boolean(submissionError) || quoteLoading || !quoteData?.quote_id || !quoteData?.is_available || acceptedQuoteId !== quoteData?.quote_id}
             className="flex-1 py-3 px-6 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg transition-all"
           >
             {loading || quoteLoading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <CreditCard className="w-4 h-4" />}

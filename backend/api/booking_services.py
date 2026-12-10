@@ -29,6 +29,23 @@ class BookingWorkflowError(APIException):
         super().__init__(detail)
 
 
+class SlotUnavailableError(BookingWorkflowError):
+    def __init__(self, equipment, start, end):
+        self.equipment = equipment
+        self.start = start
+        self.end = end
+        super().__init__('That time has just been booked. Please choose another time.', 409)
+
+    def response_data(self):
+        # This is called after the transaction rolls back. In a batch, earlier
+        # tentative reservations must not influence the suggested time.
+        from .reservation_rules import next_available
+        suggestion = next_available(self.equipment, self.start, self.end)
+        return {'error': str(self.detail), 'code': 'slot_unavailable',
+                'equipment_id': self.equipment.id,
+                'next_available_start': suggestion.isoformat() if suggestion else None}
+
+
 def parse_bool(value, field_name, *, default=False):
     if value is None:
         return default
@@ -293,7 +310,7 @@ def _create_booking_for_quote(user, request_data, quote, equipment):
     from .reservation_rules import conflicting_reservations
     overlapping = conflicting_reservations(equipment, quote.start_date, quote.end_date).exists()
     if overlapping:
-        raise BookingWorkflowError('Conflicting equipment reservation detected for the selected dates.', 409)
+        raise SlotUnavailableError(equipment, quote.start_date, quote.end_date)
 
     selected_operator = _validate_selected_operator(
         user,
