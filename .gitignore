@@ -36,3 +36,9 @@ build/
 
 # Python test cache
 .pytest_cache/
+
+# Dedicated local demo data and potentially sensitive backups
+backend/demo.sqlite3
+backend/demo.sqlite3-*
+.demo_backups/
+image-search/

@@ -1128,10 +1128,11 @@ export default function FarmerDashboard() {
   const handleCancelBooking = async (bookingId) => {
     if (!window.confirm("Are you sure you want to cancel this booking request?")) return;
     try {
-      await apiFetch(`/api/bookings/${bookingId}/status/`, {
+      const result = await apiFetch(`/api/bookings/${bookingId}/status/`, {
         method: 'PATCH',
         body: JSON.stringify({ status: 'Cancelled' })
       });
+      if (result.refund) alert(result.refund.message || result.refund.error || 'Cancellation recorded; check payment history for refund status.');
       loadDashboardData();
     } catch (e) {
       alert("Cancellation failed: " + e.message);
@@ -2284,7 +2285,7 @@ export default function FarmerDashboard() {
 
                           {(b.requires_operator || b.operator_assigned) && (
                             <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-950/40 dark:text-blue-300 text-[8px] font-black uppercase flex items-center gap-1.5">
-                              <span>🚜 Operator: {b.latest_assignment?.operator_name || b.operator_assigned_name || 'Requested / Dispatching'}</span>
+                              <span>🚜 Operator: {b.operator_matching_status === 'Awaiting Operator' ? 'Awaiting Operator' : (b.latest_assignment?.operator_name || b.operator_assigned_name || b.operator_matching_status || 'Requested')}</span>
                               {b.latest_assignment && (
                                 <button
                                   type="button"
@@ -2342,7 +2343,7 @@ export default function FarmerDashboard() {
                             ✓ Paid
                           </span>
                         )}
-                        {(b.status === 'Pending' || b.status === 'Approved' || (b.equipment_returned_at && ['Awaiting Dispatch', 'In Transit', 'Arrived'].includes(b.status))) && (
+                        {(b.actions?.cancel?.allowed || (b.equipment_returned_at && ['Awaiting Dispatch', 'In Transit', 'Arrived'].includes(b.status))) && (
                           <button
                             onClick={() => handleCancelBooking(b.id)}
                             className="px-2.5 py-1 border border-red-200 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/20 rounded-lg text-[10px] font-bold"
@@ -2350,6 +2351,7 @@ export default function FarmerDashboard() {
                             Cancel Rent
                           </button>
                         )}
+                        {b.operator_matching_status === 'Awaiting Operator' && <span className="text-amber-700 text-[10px]">Awaiting Operator — matching will retry. Cancel for a refund request and book a different time if needed.</span>}
                         {b.status === 'Completed' && b.requires_return_confirmation && !b.equipment_returned_at && (
                           <span className="text-amber-600 text-[10px] font-bold">Awaiting owner return confirmation</span>
                         )}

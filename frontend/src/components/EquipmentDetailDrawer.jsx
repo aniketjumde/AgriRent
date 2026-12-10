@@ -273,6 +273,8 @@ function EquipmentDetailContent({
             </p>
           </div>
 
+          {equipment.description?.includes('Fictional demonstration listing') && <a href="/images/demo/CREDITS.txt" target="_blank" rel="noreferrer" className="text-xs text-emerald-700 underline">Demo photo credits and licenses</a>}
+
           {/* Owner & Hub specs */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 py-2 border-y border-slate-100 dark:border-slate-800 text-xs">
             <div className="p-2 bg-slate-50 dark:bg-slate-800/60 rounded-xl">

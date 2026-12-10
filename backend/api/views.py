@@ -9,6 +9,9 @@ from django.db import transaction
 from django.db.models import Sum, Count, Avg, Q
 from django.utils import timezone
 from datetime import datetime, timedelta
+import logging
+
+logger = logging.getLogger(__name__)
 
 from .models import User, Equipment, Booking, Review, Message, Notification, SupportTicket, PricePrediction, Recommendation, PaymentTransaction
 from .serializers import (
@@ -626,6 +629,7 @@ def update_booking_status_view(request, pk):
             assignment = dispatch_booking_to_matching_operators(updated_booking)
             dispatch_result = 'REQUESTED' if assignment else 'NO_ELIGIBLE_OPERATOR'
         except Exception:
+            logger.exception('Automatic operator dispatch failed for booking %s; scheduled retry required', updated_booking.pk)
             dispatch_result = 'DISPATCH_ERROR'
 
     refund_result = None

@@ -222,7 +222,8 @@ class OperatorModuleTests(TestCase):
         booking.refresh_from_db()
         self.assertEqual(assignment.status, 'ACCEPTED')
         self.assertEqual(booking.operator_assigned, self.operator_user)
-        self.assertEqual(assignment.operator.current_work_status, 'On Job')
+        # A future accepted reservation is not a current physical job.
+        self.assertEqual(assignment.operator.current_work_status, 'Available')
 
         # 5. Live GPS updates
         loc_res = self.client.post(f'/api/operator/jobs/{assignment.id}/location/', {

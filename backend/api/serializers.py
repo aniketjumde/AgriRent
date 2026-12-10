@@ -1,5 +1,6 @@
 import re
 from django.contrib.auth.password_validation import validate_password
+from django.utils import timezone
 from rest_framework import serializers
 from .models import (
     User, Equipment, Booking, Review, Message, Notification, SupportTicket,
@@ -308,6 +309,7 @@ class OperatorJobAssignmentSerializer(serializers.ModelSerializer):
 
 class BookingSerializer(serializers.ModelSerializer):
     work_duration_seconds = serializers.SerializerMethodField()
+    operator_matching_status = serializers.SerializerMethodField()
     farmer_name = serializers.CharField(source='farmer.username', read_only=True)
     farmer_reliability = serializers.FloatField(source='farmer.reliability_score', read_only=True)
     equipment_details = EquipmentSerializer(source='equipment', read_only=True)
@@ -331,12 +333,23 @@ class BookingSerializer(serializers.ModelSerializer):
             'status', 'total_cost', 'work_started_at', 'work_completed_at', 'work_duration_seconds', 'delivery_option', 'notes', 'created_at', 'quote_id', 'quote_expires_at',
             'escrow_status', 'payment_status', 'razorpay_order_id', 'razorpay_payment_id', 'paid_at', 'equipment_returned_at', 'requires_return_confirmation', 'payment_before_approval', 'payment_hold_expires_at', 'booking_submitted_at', 'owner_approval_deadline', 'service_verified_at', 'micro_rental_shared', 'insurance_opt_in',
             'insurance_claim_status', 'requires_operator', 'selected_operator_profile', 'operator_assigned',
-            'operator_assigned_name', 'latest_assignment', 'status_events', 'actions',
+            'operator_assigned_name', 'latest_assignment', 'operator_matching_status', 'status_events', 'actions',
             'before_rental_image', 'after_rental_image',
             'damage_severity', 'damage_dispute_report', 'blockchain_contract_hash',
             'blockchain_ipfs_hash', 'carbon_saved_kg'
         )
         read_only_fields = ('farmer', 'total_cost', 'selected_operator_profile', 'equipment_returned_at', 'requires_return_confirmation', 'work_started_at', 'work_completed_at', 'payment_before_approval', 'payment_hold_expires_at', 'booking_submitted_at', 'owner_approval_deadline', 'service_verified_at')
+
+    def get_operator_matching_status(self, obj):
+        if not obj.requires_operator or obj.status not in {'Approved', 'Awaiting Dispatch', 'In Transit', 'Arrived', 'In Progress'}:
+            return None
+        from .operator_views import OP_ACTIVE_ASSIGNMENT_STATES
+        active = obj.operator_assignments.filter(status__in=OP_ACTIVE_ASSIGNMENT_STATES).exclude(status='REQUESTED', expires_at__lte=timezone.now())
+        if obj.operator_assigned_id:
+            return 'Assigned' if active.filter(operator__user_id=obj.operator_assigned_id).exists() else 'Needs Reconciliation'
+        if active.exists():
+            return 'Offer Pending'
+        return 'Awaiting Operator'
 
     def get_work_duration_seconds(self, obj):
         if not obj.work_started_at or not obj.work_completed_at:

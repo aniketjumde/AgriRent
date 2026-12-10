@@ -2,6 +2,8 @@ import math
 from datetime import datetime
 from decimal import Decimal
 from django.utils import timezone
+from django.conf import settings
+import logging
 from django.db import transaction
 from django.db.models import Sum, Count, Q
 from rest_framework import status, permissions
@@ -21,7 +23,17 @@ from .workflow_service import (
     BookingTransitionError, _release_operator_availability, TERMINAL_BOOKING_STATUSES,
 )
 from .booking_services import BookingWorkflowError, parse_bool
-from ai.job_matcher import rank_matching_operators_for_booking, haversine_distance
+from ai.job_matcher import rank_matching_operators_for_booking, haversine_distance, operator_eligible, schedule_conflicts
+
+logger = logging.getLogger(__name__)
+
+def _retry_on_operator_change():
+    try:
+        from .operator_retry import retry_waiting_operator_bookings
+        retry_waiting_operator_bookings(limit=50)
+    except Exception:
+        logger.exception('Automatic operator retry failed; scheduled retry can recover')
+
 
 
 # --- OPERATOR PROFILE & VERIFICATION VIEWS ---
@@ -38,8 +50,8 @@ class OperatorProfileView(APIView):
             defaults={
                 'full_name': user.get_full_name() or user.username.capitalize(),
                 'phone': user.phone_number or '',
-                'skills': ['Tractor Operation', 'Field Preparation'],
-                'supported_machinery': ['Tractor', 'Rotavator'],
+                'skills': [],
+                'supported_machinery': [],
                 'verification_status': 'Verified' if user.role == 'Admin' else 'Pending'
             }
         )
@@ -81,12 +93,14 @@ class OperatorProfileView(APIView):
         serializer = OperatorProfileSerializer(profile, data=data, partial=True)
         if serializer.is_valid():
             serializer.save()
+            _retry_on_operator_change()
             return Response(serializer.data)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
 
 @api_view(['PATCH', 'POST'])
 @permission_classes([permissions.IsAuthenticated])
+@transaction.atomic
 def update_operator_availability_view(request):
     """Update the authenticated Operator's discoverability and validated GPS position."""
     if not hasattr(request.data, 'keys'):
@@ -94,6 +108,7 @@ def update_operator_availability_view(request):
     if request.user.role != 'Operator':
         return Response({"error": "Only Operator accounts can change operator availability."}, status=status.HTTP_403_FORBIDDEN)
     profile, _ = OperatorProfile.objects.get_or_create(user=request.user)
+    profile = OperatorProfile.objects.select_for_update().select_related('user').get(pk=profile.pk)
     try:
         if 'is_online' in request.data:
             profile.is_online = parse_bool(request.data['is_online'], 'is_online')
@@ -120,6 +135,9 @@ def update_operator_availability_view(request):
         detail = exc.detail if isinstance(exc, BookingWorkflowError) else str(exc)
         return Response({"error": str(detail)}, status=status.HTTP_400_BAD_REQUEST)
     profile.save()
+    _release_operator_availability(profile)
+    if profile.is_online and profile.is_available and profile.verification_status == 'Verified':
+        transaction.on_commit(_retry_on_operator_change)
     return Response(OperatorProfileSerializer(profile).data)
 
 
@@ -197,6 +215,9 @@ def admin_operator_verifications_view(request, pk=None):
         profile.verification_notes = request.data.get('verification_notes', '')
         profile.save()
 
+        if profile.verification_status == 'Verified' and profile.is_online and profile.is_available:
+            _retry_on_operator_change()
+
         # Send notification to operator
         Notification.objects.create(
             user=profile.user,
@@ -214,38 +235,22 @@ OP_ACTIVE_ASSIGNMENT_STATES = [
 
 
 def _operator_schedule_conflict(profile, booking, *, exclude_assignment_id=None):
-    conflicts = OperatorJobAssignment.objects.filter(
-        operator=profile,
-        status__in=OP_ACTIVE_ASSIGNMENT_STATES,
-        booking__start_date__lt=booking.end_date,
-        booking__end_date__gt=booking.start_date,
-    )
-    if exclude_assignment_id:
-        conflicts = conflicts.exclude(pk=exclude_assignment_id)
-    return conflicts.exists()
+    return schedule_conflicts(profile, booking, exclude_assignment_id=exclude_assignment_id)
 
 
 def _operator_is_eligible(profile, booking):
-    if not (
-        profile.verification_status == 'Verified'
-        and profile.is_online
-        and profile.is_available
-        and profile.user.is_active
-        and profile.user.role == 'Operator'
-        and booking.equipment.category in (profile.supported_machinery or [])
-        and booking.farm_latitude is not None and booking.farm_longitude is not None
-    ):
-        return False
-    distance_km = haversine_distance(
-        profile.current_latitude, profile.current_longitude,
-        booking.equipment.location_latitude, booking.equipment.location_longitude,
-    )
-    farm_distance_km = haversine_distance(
-        booking.equipment.location_latitude,
-        booking.equipment.location_longitude,
-        booking.farm_latitude, booking.farm_longitude,
-    )
-    return distance_km <= profile.service_radius_km and farm_distance_km <= profile.service_radius_km
+    return operator_eligible(profile, booking)
+
+
+def _notify_operator_waiting(booking):
+    if booking.operator_waiting_notified_at:
+        return
+    for user_id in {booking.farmer_id, booking.equipment.owner_id}:
+        Notification.objects.create(user_id=user_id, content=(
+            f'Booking #{booking.pk} is awaiting an eligible operator. Matching will retry; '
+            'you may cancel and rebook; any captured payment will enter the refund process.'))
+    booking.operator_waiting_notified_at = timezone.now()
+    booking.save(update_fields=['operator_waiting_notified_at'])
 
 
 def dispatch_booking_to_matching_operators(booking, *, selected_operator_id=None):
@@ -256,22 +261,34 @@ def dispatch_booking_to_matching_operators(booking, *, selected_operator_id=None
         ).get(pk=booking.pk)
         if locked_booking.status not in {'Approved', 'Awaiting Dispatch'} or not locked_booking.requires_operator:
             return None
+        if locked_booking.payment_before_approval:
+            from .booking_eligibility import verified_capture
+            if not verified_capture(locked_booking):
+                logger.warning('Prepaid booking %s lacks verified full capture; not dispatching', locked_booking.pk)
+                return None
         existing = OperatorJobAssignment.objects.select_for_update().filter(
             booking=locked_booking, status__in=OP_ACTIVE_ASSIGNMENT_STATES,
         ).first()
         if existing:
             return existing
 
+        locked_booking.operator_last_attempt_at = timezone.now()
+        locked_booking.save(update_fields=['operator_last_attempt_at'])
+        if locked_booking.start_date <= timezone.now() or locked_booking.operator_assigned_id:
+            _notify_operator_waiting(locked_booking)
+            return None
         selected_id = selected_operator_id
-        already_tried = set(locked_booking.operator_assignments.values_list('operator_id', flat=True))
+        cutoff = timezone.now() - timezone.timedelta(minutes=max(1, settings.OPERATOR_REOFFER_COOLDOWN_MINUTES))
+        already_tried = set(locked_booking.operator_assignments.filter(requested_at__gte=cutoff).values_list('operator_id', flat=True))
         ranked = rank_matching_operators_for_booking(
             locked_booking,
-            max_results=20,
+            max_results=None,
             exclude_operator_ids=already_tried if not selected_id else (),
         )
         if selected_id:
             ranked = [candidate for candidate in ranked if candidate['operator'].id == selected_id]
         if not ranked:
+            _notify_operator_waiting(locked_booking)
             return None
 
         for candidate in ranked:
@@ -296,7 +313,7 @@ def dispatch_booking_to_matching_operators(booking, *, selected_operator_id=None
             destination_lat = locked_booking.farm_latitude
             destination_lng = locked_booking.farm_longitude
             destination_address = locked_booking.farm_address or 'Farmer destination (address not provided)'
-            expires_at = timezone.now() + timezone.timedelta(minutes=15)
+            expires_at = min(locked_booking.start_date, timezone.now() + timezone.timedelta(minutes=max(1, settings.OPERATOR_OFFER_MINUTES)))
             assignment = OperatorJobAssignment.objects.create(
                 booking=locked_booking,
                 operator=profile,
@@ -327,6 +344,9 @@ def dispatch_booking_to_matching_operators(booking, *, selected_operator_id=None
                 user=profile.user,
                 content=f"New field job request #{assignment.id} for {locked_booking.equipment.title}. Accept or decline before the offer expires.",
             )
+            if locked_booking.operator_waiting_notified_at:
+                locked_booking.operator_waiting_notified_at = None
+                locked_booking.save(update_fields=['operator_waiting_notified_at'])
             if locked_booking.status == 'Approved':
                 from .workflow_service import notify_parties, record_booking_status_event
                 old_status = locked_booking.status
@@ -336,6 +356,7 @@ def dispatch_booking_to_matching_operators(booking, *, selected_operator_id=None
                 record_booking_status_event(locked_booking, old_status, 'Awaiting Dispatch')
                 notify_parties(locked_booking, 'Awaiting Dispatch', locked_booking.equipment.owner)
             return assignment
+        _notify_operator_waiting(locked_booking)
         return None
 
 
@@ -348,7 +369,8 @@ def _expire_assignment_and_redispatch(assignment_id):
             assignment = OperatorJobAssignment.objects.select_for_update().get(pk=assignment_id, booking_id=booking_id)
         except (OperatorJobAssignment.DoesNotExist, Booking.DoesNotExist):
             return False
-        if booking.status in TERMINAL_BOOKING_STATUSES:
+        # Completed/closed mismatches are ambiguous and require manual audit.
+        if booking.status in {'Completed', 'Closed'}:
             return False
         if assignment.status != 'REQUESTED' or not assignment.expires_at or assignment.expires_at > timezone.now():
             return False
@@ -360,7 +382,7 @@ def _expire_assignment_and_redispatch(assignment_id):
             assignment=assignment, from_status='REQUESTED', to_status='CANCELLED', actor_role='System', note=assignment.status_notes
         )
         booking_id = assignment.booking_id
-        should_retry = booking.status == 'Awaiting Dispatch'
+        should_retry = booking.status in {'Approved', 'Awaiting Dispatch'}
     if booking_id and should_retry:
         dispatch_booking_to_matching_operators(Booking.objects.get(pk=booking_id))
     return True
@@ -613,8 +635,7 @@ def operator_accept_job_view(request, pk):
                     status='CANCELLED', cancelled_at=timezone.now(),
                     status_notes='Another operator accepted this booking.'
                 )
-                profile.current_work_status = 'On Job'
-                profile.save(update_fields=['current_work_status', 'updated_at'])
+                _release_operator_availability(profile)
                 JobStatusHistory.objects.create(
                     assignment=assignment,
                     from_status=previous_status,
@@ -667,7 +688,7 @@ def operator_reject_job_view(request, pk):
                 assignment=assignment, from_status='REQUESTED', to_status='REJECTED', actor=request.user, actor_name=request.user.username, actor_role=request.user.role,
                 note=f"Declined by operator: {reason}",
             )
-            if booking.status == 'Awaiting Dispatch':
+            if booking.status in {'Approved', 'Awaiting Dispatch'}:
                 retry_booking_id = booking.pk
             for recipient in (booking.farmer, booking.equipment.owner):
                 Notification.objects.create(user=recipient, content=f"Operator declined Booking #{booking.id}. {reason}")
@@ -845,8 +866,11 @@ def update_job_status_transition_view(request, pk):
             assignment.save()
 
             sync_booking_status_from_assignment(assignment, target_status, request.user)
+            # Current work status reflects physical progress, not future offers.
+            locked_profile = OperatorProfile.objects.select_for_update().get(pk=assignment.operator_id)
+            _release_operator_availability(locked_profile)
             if target_status in {'COMPLETED', 'CANCELLED'}:
-                _release_operator_availability(assignment.operator)
+                transaction.on_commit(_retry_on_operator_change)
             JobStatusHistory.objects.create(
                 assignment=assignment,
                 from_status=current_status,
