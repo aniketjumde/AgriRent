@@ -5,7 +5,7 @@ from django.utils import timezone
 from django.conf import settings
 import logging
 from django.db import transaction
-from django.db.models import Sum, Count, Q
+from django.db.models import Sum, Count, Q, Case, When, IntegerField
 from rest_framework import status, permissions
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
@@ -21,6 +21,7 @@ from .serializers import (
 from .workflow_service import (
     resolve_booking_escrow_status, sync_booking_status_from_assignment,
     BookingTransitionError, _release_operator_availability, TERMINAL_BOOKING_STATUSES,
+    operator_work_status, PHYSICAL_ASSIGNMENT_STATUSES,
 )
 from .booking_services import BookingWorkflowError, parse_bool
 from ai.job_matcher import rank_matching_operators_for_booking, haversine_distance, operator_eligible, schedule_conflicts, location_is_fresh
@@ -178,7 +179,7 @@ def list_nearby_online_operators_view(request):
                 'rating': profile.user.reliability_score,
                 'is_online': profile.is_online,
                 'is_available': profile.is_available,
-                'work_status': profile.current_work_status,
+                'work_status': operator_work_status(profile),
                 'distance_km': round(distance, 1),
                 'supported_machinery': profile.supported_machinery,
                 'experience_years': profile.experience_years,
@@ -495,21 +496,25 @@ def operator_dashboard_jobs_view(request):
         'booking', 'booking__equipment', 'booking__equipment__owner', 'booking__farmer'
     ).order_by('-requested_at')
 
-    # Job buckets
+    # Keep history intact, but do not present stale/returned assignments as work.
+    now = timezone.now()
     returning = Q(booking__status='Completed', status__in=['WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'])
-    nonterminal_jobs = all_jobs.filter(~Q(booking__status__in=TERMINAL_BOOKING_STATUSES) | returning)
-    review_jobs = all_jobs.filter(booking__status__in=TERMINAL_BOOKING_STATUSES, status__in=OP_ACTIVE_ASSIGNMENT_STATES).exclude(returning)
-    new_requests = nonterminal_jobs.filter(status='REQUESTED')
-    active_in_progress = nonterminal_jobs.filter(status__in=[
-        'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP',
-        'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS',
-        'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'
-    ])
-    upcoming_jobs = nonterminal_jobs.filter(status='ACCEPTED', booking__start_date__gt=timezone.now()).order_by('booking__start_date', 'id')
-    ongoing_jobs = active_in_progress.exclude(pk__in=upcoming_jobs.values('pk')).order_by('booking__start_date', 'id')
+    stale_accepted = Q(status__in=('ACCEPTED', 'REQUESTED'), booking__end_date__lte=now)
+    returned_active = Q(booking__equipment_returned_at__isnull=False, status__in=OP_ACTIVE_ASSIGNMENT_STATES)
+    review_condition = ((Q(booking__status__in=TERMINAL_BOOKING_STATUSES, status__in=OP_ACTIVE_ASSIGNMENT_STATES) & ~returning)
+                        | stale_accepted | returned_active)
+    review_jobs = all_jobs.filter(review_condition)
+    nonterminal_jobs = all_jobs.filter(~Q(booking__status__in=TERMINAL_BOOKING_STATUSES) | returning).exclude(review_condition)
+    new_requests = nonterminal_jobs.filter(status='REQUESTED', booking__end_date__gt=now)
+    active_in_progress = nonterminal_jobs.filter(status__in=PHYSICAL_ASSIGNMENT_STATUSES + ('ACCEPTED',))
+    upcoming_jobs = active_in_progress.filter(status='ACCEPTED', booking__start_date__gt=now).order_by('booking__start_date', 'id')
+    ongoing_jobs = active_in_progress.exclude(pk__in=upcoming_jobs.values('pk')).order_by(
+        Case(When(status__in=PHYSICAL_ASSIGNMENT_STATUSES, then=0), default=1, output_field=IntegerField()),
+        'booking__start_date', 'id')
     cancelled_jobs = all_jobs.filter(status='CANCELLED')
     completed_jobs = all_jobs.filter(status='COMPLETED')
-    history_jobs = all_jobs.filter(Q(status__in=['COMPLETED', 'REJECTED', 'CANCELLED']) | Q(booking__status__in=TERMINAL_BOOKING_STATUSES, status__in=OP_ACTIVE_ASSIGNMENT_STATES)).exclude(returning)
+    history_jobs = all_jobs.filter(Q(status__in=['COMPLETED', 'REJECTED', 'CANCELLED']) | review_condition)
+    profile.current_work_status = operator_work_status(profile)
 
     # Earnings are shown only when a provider-verified capture exists. The app
     # does not integrate owner/operator payout settlement, so paid-out totals stay zero.
@@ -561,7 +566,7 @@ def operator_dashboard_jobs_view(request):
         'profile': OperatorProfileSerializer(profile).data,
         'summary': {
             'total_jobs_completed': completed_jobs.count(),
-            'active_jobs_count': active_in_progress.count(),
+            'active_jobs_count': ongoing_jobs.count(),
             'ongoing_jobs_count': ongoing_jobs.count(),
             'cancelled_jobs_count': cancelled_jobs.count(),
             'reconciliation_required_count': review_jobs.count(),
@@ -583,7 +588,7 @@ def operator_dashboard_jobs_view(request):
             'current_work_status': profile.current_work_status
         },
         'new_requests': OperatorJobAssignmentSerializer(new_requests, many=True, context={'request': request}).data,
-        'active_jobs': OperatorJobAssignmentSerializer(active_in_progress, many=True, context={'request': request}).data,
+        'active_jobs': OperatorJobAssignmentSerializer(ongoing_jobs, many=True, context={'request': request}).data,
         'upcoming_jobs': OperatorJobAssignmentSerializer(upcoming_jobs, many=True, context={'request': request}).data,
         'ongoing_jobs': OperatorJobAssignmentSerializer(ongoing_jobs, many=True, context={'request': request}).data,
         'cancelled_jobs': OperatorJobAssignmentSerializer(cancelled_jobs, many=True, context={'request': request}).data,
@@ -618,7 +623,7 @@ def operator_accept_job_view(request, pk):
             if assignment.expires_at and assignment.expires_at <= timezone.now():
                 expired = True
             else:
-                if booking.status not in {'Approved', 'Awaiting Dispatch'}:
+                if booking.status not in {'Approved', 'Awaiting Dispatch'} or booking.end_date <= timezone.now():
                     return Response({"error": "Booking is no longer available for operator acceptance."}, status=status.HTTP_409_CONFLICT)
                 if not _operator_is_eligible(profile, booking):
                     return Response({"error": "Operator is no longer verified, online, available, or qualified for this booking."}, status=status.HTTP_409_CONFLICT)
@@ -800,7 +805,17 @@ def update_job_status_transition_view(request, pk):
             if target_status == 'MACHINE_COLLECTED' and not assignment.owner_handover_confirmed_at:
                 return Response({'error': 'The equipment owner must confirm handover before collection.'}, status=status.HTTP_409_CONFLICT)
 
+            locked_profile = OperatorProfile.objects.select_for_update().get(pk=assignment.operator_id)
             if target_status == 'TRAVELLING_TO_PICKUP':
+                if booking.end_date <= timezone.now():
+                    return Response({'error': 'This booking window has ended; contact support for reconciliation.'}, status=status.HTTP_409_CONFLICT)
+                returning = Q(booking__status='Completed', status__in=('WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'))
+                other_work = locked_profile.job_assignments.filter(
+                    ~Q(booking__status__in=TERMINAL_BOOKING_STATUSES) | returning,
+                    status__in=PHYSICAL_ASSIGNMENT_STATUSES, booking__equipment_returned_at__isnull=True,
+                ).exclude(pk=assignment.pk).exists()
+                if other_work:
+                    return Response({'error': 'Complete your current job and return the machinery before starting another.'}, status=status.HTTP_409_CONFLICT)
                 from .booking_eligibility import travel_reason
                 reason = travel_reason(booking)
                 if reason:
@@ -876,7 +891,6 @@ def update_job_status_transition_view(request, pk):
 
             sync_booking_status_from_assignment(assignment, target_status, request.user)
             # Current work status reflects physical progress, not future offers.
-            locked_profile = OperatorProfile.objects.select_for_update().get(pk=assignment.operator_id)
             _release_operator_availability(locked_profile)
             if target_status in {'COMPLETED', 'CANCELLED'}:
                 transaction.on_commit(_retry_on_operator_change)
@@ -888,7 +902,7 @@ def update_job_status_transition_view(request, pk):
                 operator_lng=assignment.current_operator_lng,
                 note=note,
             )
-            if target_status in {'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'}:
+            if target_status in {'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'}:
                 Notification.objects.create(user=booking.farmer, content=f"Operator job #{assignment.id} advanced to {target_status.replace('_', ' ').title()}.")
                 Notification.objects.create(user=booking.equipment.owner, content=f"Operator job #{assignment.id} advanced to {target_status.replace('_', ' ').title()}.")
     except OperatorJobAssignment.DoesNotExist:

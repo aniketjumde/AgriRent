@@ -55,18 +55,29 @@ def _actor_is_operator(booking, actor_user):
     ).exists())
 
 
-def _release_operator_availability(profile):
-    # is_available is the operator's preference; schedule conflicts are checked
-    # against dated active assignments so non-overlapping work remains eligible.
+PHYSICAL_ASSIGNMENT_STATUSES = (
+    'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED',
+    'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS', 'WORK_COMPLETED',
+    'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN',
+)
+
+
+def operator_work_status(profile):
+    """Derive presence from live work; future offers are not physical work."""
     now = timezone.now()
-    physical = ('TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS', 'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN')
-    active = profile.job_assignments.filter(
-        Q(status__in=physical) | Q(status='ACCEPTED', booking__start_date__lte=now, booking__end_date__gt=now)
-    ).exclude(booking__status__in=('Closed', 'Cancelled', 'Rejected')).exists()
-    if active:
-        profile.current_work_status = 'On Job'
-    else:
-        profile.current_work_status = 'Available' if profile.is_online and profile.is_available else 'Offline'
+    returning = Q(booking__status='Completed', status__in=('WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'))
+    jobs = profile.job_assignments.filter(
+        ~Q(booking__status__in=TERMINAL_BOOKING_STATUSES) | returning,
+        booking__equipment_returned_at__isnull=True,
+    )
+    busy = jobs.filter(Q(status__in=PHYSICAL_ASSIGNMENT_STATUSES) |
+                       Q(status='ACCEPTED', booking__start_date__lte=now, booking__end_date__gt=now)).exists()
+    return 'On Job' if busy else ('Available' if profile.is_online and profile.is_available else 'Offline')
+
+
+def _release_operator_availability(profile):
+    # is_available is the operator's preference, not a replacement for schedule checks.
+    profile.current_work_status = operator_work_status(profile)
     profile.save(update_fields=['current_work_status', 'updated_at'])
 
 

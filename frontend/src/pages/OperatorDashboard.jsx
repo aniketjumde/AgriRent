@@ -121,7 +121,7 @@ export default function OperatorDashboard() {
       setDashboardError('');
       setSelectedJob(previous => {
         const jobs = res.active_jobs || [];
-        return jobs.find(job => job.id === previous?.id) || (res.ongoing_jobs || [])[0] || (res.upcoming_jobs || [])[0] || null;
+        return jobs.find(job => job.id === previous?.id) || jobs[0] || null;
       });
     } catch (e) {
       console.error("Failed to load operator dashboard:", e);
@@ -264,7 +264,7 @@ export default function OperatorDashboard() {
     try {
       const res = await apiFetch(`/api/operator/jobs/${jobId}/accept/`, { method: 'POST' });
       setSelectedJob(res);
-      setActiveSection('active-tracking');
+      setActiveSection(new Date(res.start_date) > new Date() ? 'schedule' : 'active-tracking');
       await loadDashboardData();
     } catch (e) {
       alert("Could not accept job: " + e.message);
@@ -373,9 +373,7 @@ export default function OperatorDashboard() {
   const activeJobs = dashboardData?.active_jobs || [];
   const newRequests = dashboardData?.new_requests || [];
   const upcomingJobs = dashboardData?.upcoming_jobs || [];
-  const ongoingJobs = dashboardData?.ongoing_jobs || [];
-  const cancelledJobs = dashboardData?.cancelled_jobs || [];
-  const featuredJob = ongoingJobs[0] || upcomingJobs[0] || activeJobs[0];
+  const featuredJob = activeJobs[0];
   const completedJobs = dashboardData?.completed_jobs || [];
   const historyJobs = dashboardData?.history_jobs || [];
   const notifications = dashboardData?.notifications || [];
@@ -457,7 +455,7 @@ export default function OperatorDashboard() {
             <span className="block text-[10px] uppercase font-black tracking-wider text-slate-400">Live Status & Location</span>
             <span className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
               <span className={`w-2.5 h-2.5 rounded-full ${profile?.is_online !== false && profile?.is_available ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`}></span>
-              {profile?.is_online !== false && profile?.is_available ? '● Online & Discoverable' : '○ Offline'}
+              {profile?.current_work_status === 'On Job' ? '● Busy' : profile?.is_online && profile?.is_available ? '● Available' : '○ Offline'}
             </span>
             {gpsPermissionNotice && (
               <span className="block text-[9px] text-emerald-600 dark:text-emerald-400 font-bold">{gpsPermissionNotice}</span>
@@ -948,6 +946,12 @@ export default function OperatorDashboard() {
           {/* SECTION 4: ACTIVE JOB & LIVE GPS TRACKING */}
           {activeSection === 'active-tracking' && (
             <div className="space-y-6">
+              {activeJobs.length > 1 && <div className="flex flex-wrap gap-2" aria-label="Active jobs">
+                {activeJobs.map(job => <button key={job.id} type="button" onClick={() => setSelectedJob(job)}
+                  className={`px-3 py-2 rounded-xl text-xs font-bold ${selectedJob?.id === job.id ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-700'}`}>
+                  #{job.booking_id} · {job.machine_title} · {STATUS_LABELS[job.status]?.label || job.status}
+                </button>)}
+              </div>}
               {selectedJob ? (
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                   
@@ -1113,6 +1117,7 @@ export default function OperatorDashboard() {
                         )}
 
                         {/* Step 6: Start Work */}
+                        {selectedJob.status === 'ARRIVED_AT_FARM' && !selectedJob.actions?.start?.allowed && <p className="text-xs text-amber-600">{selectedJob.actions?.start?.reason || 'Work cannot start yet.'}</p>}
                         {selectedJob.status === 'ARRIVED_AT_FARM' && selectedJob.actions?.start?.allowed && (
                           <button
                             onClick={() => handleStatusTransition('IN_PROGRESS', 'Field work and machine operation underway.')}
@@ -1149,12 +1154,7 @@ export default function OperatorDashboard() {
                           Message Farmer & Owner
                         </button>
 
-                        {selectedJob.status === 'COMPLETED' && (
-                          <div className="p-3 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-500/30 rounded-xl text-center">
-                            <CheckCircle2 className="w-5 h-5 text-emerald-600 mx-auto mb-1" />
-                            <span className="text-xs font-bold text-emerald-600">Job complete. Compensation ₹{selectedJob.compensation_amount} recorded; AgriRent payout settlement is not integrated.</span>
-                          </div>
-                        )}
+
                       </div>
                     </div>
                   </div>
@@ -1196,10 +1196,10 @@ export default function OperatorDashboard() {
             <div className="space-y-6">
               <h3 className="text-base font-black text-slate-800 dark:text-white flex items-center gap-2">
                 <Calendar className="w-5 h-5 text-sky-600" />
-                My Schedule ({ongoingJobs.length + upcomingJobs.length + completedJobs.length + cancelledJobs.length})
+                My Schedule ({upcomingJobs.length})
               </h3>
 
-              {upcomingJobs.length === 0 && ongoingJobs.length === 0 && completedJobs.length === 0 && cancelledJobs.length === 0 ? (
+              {upcomingJobs.length === 0 ? (
                 <div className="p-12 text-center bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 space-y-3">
                   <Calendar className="w-12 h-12 text-slate-400 mx-auto" />
                   <h4 className="text-base font-bold text-slate-800 dark:text-white">No Upcoming Assignments Scheduled</h4>
@@ -1208,8 +1208,7 @@ export default function OperatorDashboard() {
               ) : (
                 <div className="space-y-6">
                   {[
-                    ['Ongoing', ongoingJobs], ['Scheduled', upcomingJobs],
-                    ['Completed', completedJobs], ['Cancelled', cancelledJobs]
+                    ['Scheduled', upcomingJobs]
                   ].map(([group, jobs]) => (
                     <section key={group} className="space-y-3">
                       <h4 className="font-bold text-sm text-slate-700 dark:text-slate-200">{group} ({jobs.length})</h4>
@@ -1219,7 +1218,7 @@ export default function OperatorDashboard() {
                     <div key={job.id} className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">
                       <div className="flex items-center justify-between">
                         <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-blue-100 text-blue-800 dark:bg-blue-950/40 dark:text-blue-300">
-                          {job.status === 'COMPLETED' ? 'Completed' : job.status === 'CANCELLED' ? 'Cancelled' : upcomingJobs.some(item => item.id === job.id) ? 'Scheduled' : 'Ongoing'}
+                          Scheduled
                         </span>
                         <span className="text-sm font-black text-purple-600">₹{job.compensation_amount}</span>
                       </div>
@@ -1237,13 +1236,25 @@ export default function OperatorDashboard() {
 
                       <div className="flex gap-2">
                         {!['COMPLETED', 'CANCELLED'].includes(job.status) && <button
-                          onClick={() => {
-                            setSelectedJob(job);
-                            setActiveSection('active-tracking');
+                          onClick={async () => {
+                            setActionLoading(true);
+                            try {
+                              const result = await apiFetch(`/api/operator/jobs/${job.id}/status/`, {
+                                method: 'PATCH', body: JSON.stringify({ status: 'TRAVELLING_TO_PICKUP' })
+                              });
+                              setSelectedJob(result);
+                              setActiveSection('active-tracking');
+                              await loadDashboardData();
+                            } catch (error) {
+                              alert(error.message || 'Unable to start this job.');
+                              await loadDashboardData();
+                            } finally { setActionLoading(false); }
                           }}
-                          className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5"
+                          disabled={actionLoading || !job.actions?.travel_to_pickup?.allowed}
+                          title={job.actions?.travel_to_pickup?.reason || ''}
+                          className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5"
                         >
-                          <Navigation className="w-4 h-4" /> Open Mission
+                          <Navigation className="w-4 h-4" /> Start travelling to pickup
                         </button>}
                         <button
                           onClick={() => openChatForJob(job)}

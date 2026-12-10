@@ -260,3 +260,59 @@ class PrepaidWorkflowTests(TestCase):
         self.assertEqual(verified.data['status'], 'Closed')
         replay = self.client.post(f'/api/bookings/{booking.id}/verify-service/')
         self.assertEqual(replay.status_code, 200, replay.data)
+
+    def test_every_operator_milestone_updates_dashboard_notifications_and_return(self):
+        booking = self.reserve()
+        self.pay(booking)
+        self.client.force_authenticate(self.owner)
+        self.assertEqual(self.client.patch(f'/api/bookings/{booking.id}/status/', {'status': 'Approved'}, format='json').status_code, 200)
+        job = OperatorJobAssignment.objects.get(booking=booking, status='REQUESTED')
+        self.client.force_authenticate(self.operator)
+        self.assertEqual(self.client.post(f'/api/operator/jobs/{job.id}/accept/').status_code, 200)
+        data = self.client.get('/api/operator/dashboard/').data
+        self.assertEqual([item['id'] for item in data['upcoming_jobs']], [job.id])
+        self.assertEqual(data['active_jobs'], [])
+        self.assertEqual(data['profile']['current_work_status'], 'Available')
+
+        expected = [
+            ('TRAVELLING_TO_PICKUP', 'Awaiting Dispatch'), ('ARRIVED_AT_PICKUP', 'Awaiting Dispatch'),
+            ('MACHINE_COLLECTED', 'In Transit'), ('TRAVELLING_TO_FARM', 'In Transit'),
+            ('ARRIVED_AT_FARM', 'Arrived'), ('IN_PROGRESS', 'In Progress'),
+            ('WORK_COMPLETED', 'Completed'), ('RETURNING_TO_PICKUP', 'Completed'),
+            ('ARRIVED_AT_RETURN', 'Completed'),
+        ]
+        with patch('django.utils.timezone.now', return_value=self.start + timedelta(minutes=1)):
+            for milestone, booking_status in expected:
+                with self.subTest(milestone=milestone):
+                    if milestone == 'MACHINE_COLLECTED':
+                        self.client.force_authenticate(self.owner)
+                        self.assertEqual(self.client.post(f'/api/operator/jobs/{job.id}/confirm-handover/').status_code, 200)
+                        self.client.force_authenticate(self.operator)
+                    before = {user.id: Notification.objects.filter(user=user).count() for user in (self.farmer, self.owner)}
+                    response = self.client.patch(f'/api/operator/jobs/{job.id}/status/', {'status': milestone}, format='json')
+                    self.assertEqual(response.status_code, 200, response.data)
+                    self.assertEqual(response.data['status'], milestone)
+                    booking.refresh_from_db()
+                    self.assertEqual(booking.status, booking_status)
+                    for user in (self.farmer, self.owner):
+                        self.assertGreater(Notification.objects.filter(user=user).count(), before[user.id])
+                    data = self.client.get('/api/operator/dashboard/').data
+                    self.assertEqual([item['id'] for item in data['active_jobs']], [job.id])
+                    self.assertEqual(data['profile']['current_work_status'], 'On Job')
+                    self.assertEqual(data['summary']['active_jobs_count'], 1)
+                    repeat = self.client.patch(f'/api/operator/jobs/{job.id}/status/', {'status': milestone}, format='json')
+                    self.assertEqual(repeat.status_code, 400)
+            self.client.force_authenticate(self.owner)
+            returned = self.client.post(f'/api/bookings/{booking.id}/confirm-return/')
+            self.assertEqual(returned.status_code, 200, returned.data)
+            self.client.force_authenticate(self.operator)
+            data = self.client.get('/api/operator/dashboard/').data
+            self.assertEqual(data['active_jobs'], [])
+            self.assertEqual(data['upcoming_jobs'], [])
+            self.assertEqual([item['id'] for item in data['completed_jobs']], [job.id])
+            self.assertEqual(data['summary']['total_jobs_completed'], 1)
+            self.assertEqual(data['profile']['current_work_status'], 'Available')
+            self.assertIn(job.id, [item['id'] for item in data['history_jobs']])
+            booking.refresh_from_db()
+            self.assertEqual(booking.status, 'Completed')  # farmer verification is independent of return
+            self.assertIsNotNone(booking.equipment_returned_at)

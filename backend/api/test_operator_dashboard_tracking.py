@@ -137,3 +137,61 @@ class OperatorDashboardTrackingTests(TestCase):
         self.assertIsNone(result.data['estimated_arrival_minutes'])
         job.refresh_from_db()
         self.assertIsNone(job.eta_timestamp)
+
+    def test_stale_or_returned_assignments_are_reviewed_not_active_and_availability_is_derived(self):
+        now = timezone.now()
+        future = self.job('ACCEPTED', now + timedelta(days=3))
+        stale = self.job('ACCEPTED', now - timedelta(hours=4))
+        returned = self.job('TRAVELLING_TO_FARM', now, )
+        returned.booking.equipment_returned_at = now
+        returned.booking.save(update_fields=['equipment_returned_at'])
+        cancelled = self.job('TRAVELLING_TO_PICKUP', now)
+        cancelled.booking.status = 'Cancelled'
+        cancelled.booking.save(update_fields=['status'])
+        self.profile.current_work_status = 'On Job'
+        self.profile.save(update_fields=['current_work_status'])
+        self.client.force_authenticate(self.operator)
+        data = self.client.get('/api/operator/dashboard/').data
+        self.assertEqual(data['active_jobs'], [])
+        self.assertEqual([j['id'] for j in data['upcoming_jobs']], [future.id])
+        self.assertEqual({j['id'] for j in data['review_jobs']}, {stale.id, returned.id, cancelled.id})
+        self.assertTrue(all(j['needs_reconciliation'] for j in data['review_jobs']))
+        self.assertEqual(data['summary']['active_jobs_count'], 0)
+        self.assertEqual(data['profile']['current_work_status'], 'Available')
+        self.assertEqual(self.client.patch(f'/api/operator/jobs/{stale.id}/status/', {'status': 'TRAVELLING_TO_PICKUP'}, format='json').status_code, 409)
+        # Reading the dashboard does not silently rewrite historical records.
+        self.profile.refresh_from_db()
+        self.assertEqual(self.profile.current_work_status, 'On Job')
+
+    def test_cannot_start_another_job_until_physical_return(self):
+        now = timezone.now()
+        current = self.job('RETURNING_TO_PICKUP', now - timedelta(hours=3))
+        current.booking.status = 'Completed'
+        current.booking.save(update_fields=['status'])
+        future = self.job('ACCEPTED', now + timedelta(days=3))
+        self.client.force_authenticate(self.operator)
+        data = self.client.get('/api/operator/dashboard/').data
+        self.assertEqual(data['profile']['current_work_status'], 'On Job')
+        self.assertEqual([j['id'] for j in data['active_jobs']], [current.id])
+        blocked = self.client.patch(f'/api/operator/jobs/{future.id}/status/', {'status': 'TRAVELLING_TO_PICKUP'}, format='json')
+        self.assertEqual(blocked.status_code, 409, blocked.data)
+        future.refresh_from_db()
+        self.assertEqual(future.status, 'ACCEPTED')
+
+    def test_return_does_not_make_operator_available_if_other_work_remains(self):
+        now = timezone.now()
+        returning = self.job('ARRIVED_AT_RETURN', now - timedelta(hours=1))
+        returning.booking.status = 'Completed'
+        returning.booking.save(update_fields=['status'])
+        other = self.job('TRAVELLING_TO_PICKUP', now + timedelta(days=2))
+        self.client.force_authenticate(self.owner)
+        response = self.client.post(f'/api/bookings/{returning.booking_id}/confirm-return/')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.profile.refresh_from_db()
+        self.assertEqual(self.profile.current_work_status, 'On Job')
+        self.client.force_authenticate(self.operator)
+        data = self.client.get('/api/operator/dashboard/').data
+        self.assertEqual([job['id'] for job in data['active_jobs']], [other.id])
+        self.assertEqual(data['summary']['total_jobs_completed'], 1)
+        self.assertEqual(data['profile']['total_jobs_completed'], 1)
+        self.assertEqual(data['profile']['current_work_status'], 'On Job')
