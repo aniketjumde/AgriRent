@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [switch]$InstallMissingTools,
-    [switch]$AllowRemoteDatabaseMigrations
+    [switch]$AllowRemoteDatabaseMigrations,
+    [switch]$UseConfiguredDatabase
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,4 +14,5 @@ if (-not (Test-Path -LiteralPath $entryPoint -PathType Leaf)) {
 $parameters = @{ Action = 'Restart' }
 if ($InstallMissingTools) { $parameters['InstallMissingTools'] = $true }
 if ($AllowRemoteDatabaseMigrations) { $parameters['AllowRemoteDatabaseMigrations'] = $true }
+if ($UseConfiguredDatabase) { $parameters['UseConfiguredDatabase'] = $true }
 & $entryPoint @parameters

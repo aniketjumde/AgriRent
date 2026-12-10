@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [switch]$InstallMissingTools,
-    [switch]$AllowRemoteDatabaseMigrations
+    [switch]$AllowRemoteDatabaseMigrations,
+    [switch]$UseConfiguredDatabase
 )
 
 Set-StrictMode -Version 2.0
@@ -437,6 +438,11 @@ try {
     $backendEnvironmentValues = Get-AgriRentDotEnvValues -Files @($backendEnvironment, $rootEnvironment)
     $remoteDatabase = Test-RemoteDatabaseConfiguration -EnvironmentValues $backendEnvironmentValues
     $backendEnvironmentOverrides = Get-AgriRentDotEnvValues -Files @($backendEnvironment, $rootEnvironment)
+    if (-not $UseConfiguredDatabase) {
+        $backendEnvironmentOverrides = Get-AgriRentDemoEnvironmentOverrides -EnvironmentValues $backendEnvironmentOverrides
+        $remoteDatabase = $false
+        Write-Host 'Using the isolated local Pune demo database; configured databases and payment credentials are not used.' -ForegroundColor Cyan
+    }
 
     Write-Host 'Running Django system checks...' -ForegroundColor Cyan
     Invoke-AgriRentNativeCommand -Executable $venvPython -Arguments @('manage.py', 'check') `
@@ -449,6 +455,12 @@ try {
         Write-Host 'Applying pending Django migrations...' -ForegroundColor Cyan
         Invoke-AgriRentNativeCommand -Executable $venvPython -Arguments @('manage.py', 'migrate', '--noinput') `
             -WorkingDirectory $backendDirectory -EnvironmentOverrides $backendEnvironmentOverrides -Purpose 'Django migrations'
+    }
+
+    if (-not $UseConfiguredDatabase) {
+        Write-Host 'Initializing or verifying Pune demo accounts and catalog...' -ForegroundColor Cyan
+        Invoke-AgriRentNativeCommand -Executable $venvPython -Arguments @('manage.py', 'reset_seed_pune_demo', '--ensure-quick-accounts') `
+            -WorkingDirectory $backendDirectory -EnvironmentOverrides $backendEnvironmentOverrides -Purpose 'Pune demo verification'
     }
 
     Write-Host ''
