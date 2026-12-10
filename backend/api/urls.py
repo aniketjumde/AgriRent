@@ -3,7 +3,7 @@ from .return_views import confirm_equipment_return
 from .geocoding_views import geocode_view
 from .health_views import health_check_view
 from .upload_views import upload_equipment_image_view
-from .nearby_views import nearby_equipment_view, validate_cart_booking_view, calculate_price_quote_view, check_equipment_availability_view
+from .nearby_views import nearby_equipment_view, validate_cart_booking_view, calculate_price_quote_view, check_equipment_availability_view, equipment_calendar_view
 from .matching_views import ai_match_equipment_and_operator_view
 from django.urls import path
 from rest_framework_simplejwt.views import TokenRefreshView
@@ -44,6 +44,7 @@ urlpatterns = [
 
     # Nearby Equipment & Smart Cart APIs
     path('equipment/nearby/', nearby_equipment_view, name='nearby-equipment'),
+    path('equipment/calendar/', equipment_calendar_view, name='equipment-calendar'),
     path('equipment/availability/', check_equipment_availability_view, name='equipment-availability-check'),
     path('pricing/quote/', calculate_price_quote_view, name='pricing-quote'),
     path('cart/validate/', validate_cart_booking_view, name='validate-cart-booking'),

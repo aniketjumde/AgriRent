@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from django.utils import timezone
 from django.db.models import Q
 from .models import Equipment, Booking, OperatorProfile
-from .reservation_rules import conflicting_reservations
+from .reservation_rules import conflicting_reservations, availability as schedule_status, next_available
 
 
 def haversine_distance(lat1, lon1, lat2, lon2):
@@ -297,6 +297,8 @@ def generate_equipment_quote(
 
     # 9. Conflict Check
     conflicts = conflicting_reservations(equipment, start_dt, end_dt).exists()
+    availability_status = schedule_status(equipment, start_dt, end_dt)
+    suggested = next_available(equipment, start_dt, end_dt) if availability_status != 'Available' else start_dt
 
     # 10. Quote Token & Expiry (15 minutes price guarantee)
     quote_id = f"qte_{uuid.uuid4().hex[:12]}"
@@ -362,6 +364,8 @@ def generate_equipment_quote(
             "estimated_total": estimated_total
         },
         "is_available": equipment.is_available and not conflicts,
+        "availability_status": availability_status,
+        "next_available_start": suggested.isoformat() if suggested else None,
         "has_conflict": conflicts,
-        "conflict_message": "Selected time slot conflicts with a reservation or machinery not yet returned." if conflicts else None
+        "conflict_message": f"Selected period: {availability_status}." if availability_status != "Available" else None
     }
