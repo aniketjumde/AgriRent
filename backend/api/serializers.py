@@ -25,7 +25,7 @@ class OperatorProfileSerializer(serializers.ModelSerializer):
     class Meta:
         model = OperatorProfile
         fields = (
-            'id', 'user_id', 'username', 'full_name', 'phone', 'experience_years',
+            'id', 'user_id', 'username', 'full_name', 'photo_url', 'phone', 'experience_years',
             'skills', 'supported_machinery', 'service_area', 'service_radius_km',
             'current_latitude', 'current_longitude', 'working_hours', 'is_available', 'is_online', 'last_seen_at', 'location_updated_at',
             'current_work_status', 'verification_status', 'verification_notes',
@@ -360,6 +360,7 @@ class BookingSerializer(serializers.ModelSerializer):
     equipment_details = EquipmentSerializer(source='equipment', read_only=True)
     operator_assigned_name = serializers.CharField(source='operator_assigned.username', read_only=True, default='')
     latest_assignment = serializers.SerializerMethodField()
+    operator_assignment_details = serializers.SerializerMethodField()
     status_events = serializers.SerializerMethodField()
     actions = serializers.SerializerMethodField()
     farm_latitude = serializers.SerializerMethodField()
@@ -378,7 +379,7 @@ class BookingSerializer(serializers.ModelSerializer):
             'status', 'total_cost', 'work_started_at', 'work_completed_at', 'work_duration_seconds', 'delivery_option', 'notes', 'created_at', 'quote_id', 'quote_expires_at',
             'escrow_status', 'payment_status', 'razorpay_order_id', 'razorpay_payment_id', 'paid_at', 'equipment_returned_at', 'requires_return_confirmation', 'payment_before_approval', 'payment_hold_expires_at', 'booking_submitted_at', 'owner_approval_deadline', 'service_verified_at', 'micro_rental_shared', 'insurance_opt_in',
             'insurance_claim_status', 'requires_operator', 'selected_operator_profile', 'operator_assigned',
-            'operator_assigned_name', 'latest_assignment', 'operator_matching_status', 'status_events', 'actions',
+            'operator_assigned_name', 'latest_assignment', 'operator_assignment_details', 'operator_matching_status', 'status_events', 'actions',
             'before_rental_image', 'after_rental_image',
             'damage_severity', 'damage_dispute_report', 'blockchain_contract_hash',
             'blockchain_ipfs_hash', 'carbon_saved_kg'
@@ -460,6 +461,44 @@ class BookingSerializer(serializers.ModelSerializer):
     def get_quote_expires_at(self, obj):
         quote = getattr(obj, 'quote_snapshot', None)
         return quote.expires_at if quote else None
+
+    def get_operator_assignment_details(self, obj):
+        user = getattr(self.context.get('request'), 'user', None)
+        if not obj.requires_operator or not user or not getattr(user, 'is_authenticated', False):
+            return None
+        if not (user.role == 'Admin' or (user.role == 'Farmer' and obj.farmer_id == user.id)
+                or (user.role == 'Owner' and obj.equipment.owner_id == user.id)):
+            return None
+        from .operator_views import OP_ACTIVE_ASSIGNMENT_STATES
+        assignments = obj.operator_assignments.select_related('operator', 'operator__user')
+        # Prefer a currently valid offer/assignment over older rejected offers.
+        current = assignments.filter(status__in=OP_ACTIVE_ASSIGNMENT_STATES).exclude(
+            status='REQUESTED', expires_at__lte=timezone.now()).order_by('-requested_at', '-id').first()
+        latest = current or assignments.order_by('-requested_at', '-id').first()
+        if not latest:
+            return {'status': 'Awaiting Operator'}
+        if latest.status == 'REQUESTED':
+            display_status = 'Expired' if latest.expires_at and latest.expires_at <= timezone.now() else 'Request Sent'
+        elif latest.status == 'REJECTED':
+            display_status = 'Rejected'
+        elif latest.status == 'CANCELLED' and latest.status_notes == 'Operator offer expired before acceptance.':
+            display_status = 'Expired'
+        elif latest.accepted_at and latest.status in OperatorJobAssignmentSerializer.CONTACT_SHARING_STATES:
+            display_status = 'Accepted'
+        else:
+            display_status = 'Awaiting Operator'
+        profile = latest.operator
+        confirmed = display_status == 'Accepted'
+        return {
+            'id': latest.id, 'status': display_status,
+            'operator_name': profile.full_name or profile.user.get_full_name() or profile.user.username,
+            'photo_url': profile.photo_url,
+            'verification_status': profile.verification_status,
+            'supported_machinery': profile.supported_machinery,
+            'requested_at': latest.requested_at, 'accepted_at': latest.accepted_at if confirmed else None,
+            'phone': (profile.phone or profile.user.phone_number or '') if confirmed else '',
+            'email': (profile.user.email or '') if confirmed else '',
+        }
 
     def get_latest_assignment(self, obj):
         latest = obj.operator_assignments.order_by('-requested_at').first()

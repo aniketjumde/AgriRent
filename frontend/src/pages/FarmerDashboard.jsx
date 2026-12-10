@@ -9,6 +9,7 @@ import SmartBookingCart from '../components/SmartBookingCart';
 import EquipmentDetailDrawer from '../components/EquipmentDetailDrawer';
 import BookingReviewModal from '../components/BookingReviewModal';
 import BookingTimeline from '../components/BookingTimeline';
+import OperatorAssignmentDetails from '../components/OperatorAssignmentDetails';
 import FarmLocationPicker from '../components/FarmLocationPicker';
 import OperatorRouteMap from '../components/OperatorRouteMap';
 import VoiceBookingModal from '../components/VoiceBookingModal';
@@ -30,6 +31,8 @@ const cartItemsForLocation = (items, location) => items.map(item => ({
 
 export default function FarmerDashboard() {
   const { apiFetch, user, token } = useAuth();
+  const bookingRefreshApi = useRef(apiFetch);
+  useEffect(() => { bookingRefreshApi.current = apiFetch; }, [apiFetch]);
   const { t, locale } = useLanguage();
   const navigate = useNavigate();
   const location = useLocation();
@@ -623,18 +626,20 @@ export default function FarmerDashboard() {
   };
 
   useEffect(() => {
-    let disposed = false;
+    let disposed = false, pending = false;
     const refresh = async () => {
-      if (document.visibilityState !== 'visible') return;
+      if (document.visibilityState !== 'visible' || pending) return;
+      pending = true;
       try {
-        const data = await apiFetch('/api/bookings/');
+        const data = await bookingRefreshApi.current('/api/bookings/');
         if (!disposed) setBookings(data || []);
       } catch (error) { console.warn('Could not refresh bookings:', error); }
+      finally { pending = false; }
     };
-    const timer = window.setInterval(refresh, 15000);
+    const timer = window.setInterval(refresh, 5000);
     window.addEventListener('focus', refresh);
     return () => { disposed = true; window.clearInterval(timer); window.removeEventListener('focus', refresh); };
-  }, [apiFetch]);
+  }, []);
 
   const loadDashboardData = async () => {
     setLoading(true);
@@ -2246,6 +2251,8 @@ export default function FarmerDashboard() {
                         {b.work_duration_seconds != null && <p className="text-slate-450">Recorded work: {(b.work_duration_seconds / 3600).toFixed(2)} hours</p>}
                         {b.actions?.pay?.reason && b.payment_status === 'Pending' && <p className="text-slate-455">Payment: {b.actions.pay.reason}</p>}
                         
+                        <OperatorAssignmentDetails booking={b} />
+
                         <div className="flex flex-wrap gap-1.5 py-1">
                           <span className="px-2 py-0.5 rounded text-[8px] font-black uppercase bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                             Payment: {b.payment_status || 'Pending'}
@@ -2265,8 +2272,8 @@ export default function FarmerDashboard() {
 
                           {(b.requires_operator || b.operator_assigned) && (
                             <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-950/40 dark:text-blue-300 text-[8px] font-black uppercase flex items-center gap-1.5">
-                              <span>🚜 Operator: {b.operator_matching_status === 'Awaiting Operator' ? 'Awaiting Operator' : (b.latest_assignment?.operator_name || b.operator_assigned_name || b.operator_matching_status || 'Requested')}</span>
-                              {b.latest_assignment && (
+                              <span>🚜 Operator: {b.operator_assignment_details?.status === 'Accepted' ? b.operator_assignment_details.operator_name : (b.operator_assignment_details?.status || 'Awaiting Operator')}</span>
+                              {b.operator_assignment_details?.status === 'Accepted' && b.latest_assignment && (
                                 <button
                                   type="button"
                                   onClick={(e) => {
