@@ -1,15 +1,29 @@
 # Pune local demo: setup and accounts
 
-Use the fictional credentials below only on a private, isolated development demo. They are public and must never be deployed against production. The Quick Demo Accounts cards appear only in the Vite development server when started with `VITE_ENABLE_PUNE_DEMO=true` and connected to the explicitly selected isolated demo database. Each card signs in immediately using the normal authentication flow. Production builds exclude the cards even if the flag is set.
+Use the fictional credentials below only on a private, isolated development demo. They are public and must never be deployed against production. The Quick Demo Accounts section appears only in the Vite development server when started with `VITE_ENABLE_PUNE_DEMO=true`; `start.ps1` sets this for its frontend process automatically. The buttons fill the username and password for manual login, including the first five accounts per role under “View all 15 demo accounts (Pune)”. Production builds exclude the section even if the flag is set. On Windows, `start.ps1` selects and initializes the isolated `backend/demo.sqlite3` by default, verifies the 15 quick accounts before starting, and binds the demo services to loopback. It does not modify the historical database.
 
 | Role | Email | Password |
 | --- | --- | --- |
 | Farmer | `demo_farmer_01@example.test` | `PuneDemo!2026` |
 | Equipment Owner | `demo_owner_01@example.test` | `PuneDemo!2026` |
 | Operator | `demo_operator_01@example.test` | `PuneDemo!2026` |
-| Admin | `demo_admin@example.test` | `PuneDemo!2026` |
 
-The seed creates `demo_admin` only if no active superuser exists. Preserved administrators keep their existing passwords; if the seeded admin is absent or has changed credentials, use the preserved administrator account through the normal login form. The server checks that each listed account exists and its displayed email and password authenticate before making it selectable. The Login Page's Quick Demo section lists 15 one-click-to-fill identities (the first five seeded Farmers, five Owners, and five Operators), grouped by role. Other seeded accounts remain available in the demo database: farmers `demo_farmer_01`–`20`, owners `demo_owner_01`–`15`, and operators `demo_operator_01`–`30`, all with the fictional password above.
+The optional destructive reset command creates `demo_admin` only if no active superuser exists; the non-destructive startup does not create an admin. Preserved administrators keep their existing passwords; if the seeded admin is absent or has changed credentials, use the preserved administrator account through the normal login form. Admin is not included in the 15 quick-autofill accounts. The demo-access API verifies all 15 listed identities against the isolated database before enabling their login-page autofill buttons. Other seeded accounts are farmers `demo_farmer_01`–`20`, owners `demo_owner_01`–`15`, and operators `demo_operator_01`–`30`, all with the fictional password above.
+
+## Windows quick start
+
+Run `.\start.ps1` from the project root; `.\restart.ps1` restarts the same demo configuration and `.\setup.ps1` prepares it without starting servers. The scripts ignore configured database and payment credentials in demo mode, apply migrations to `backend/demo.sqlite3`, and seed the existing fictional Pune catalog only if that database is empty. Thereafter they check the 15 identities and add only missing ones. Conflicting or changed accounts stop startup without overwriting them. Backups and `backend/db.sqlite3` are not reset or migrated by demo mode. The demo uses fictional data, not a copy of unclassified historical records.
+
+To use your separately configured database instead, explicitly pass `-UseConfiguredDatabase` to setup, start or restart; demo autofill is then disabled. Review the configured database before using it. Never use demo credentials against production.
+
+The check can also run manually on an initialized isolated demo:
+
+```sh
+cd backend
+AGRIRENT_USE_DEMO_DB=1 DEBUG=True ../.venv/bin/python manage.py reset_seed_pune_demo --ensure-quick-accounts
+```
+
+The command refuses production, remote, missing, non-demo or symlinked databases. It never resets an existing database or overwrites identities.
 
 ## Initialize the isolated database
 
@@ -23,11 +37,11 @@ python3 -m venv .venv
 npm ci --prefix frontend
 cd backend
 AGRIRENT_USE_DEMO_DB=1 DEBUG=True ../.venv/bin/python manage.py migrate
-AGRIRENT_USE_DEMO_DB=1 DEBUG=True ../.venv/bin/python manage.py reset_seed_pune_demo --confirm-reset-demo
+AGRIRENT_USE_DEMO_DB=1 DEBUG=True ../.venv/bin/python manage.py reset_seed_pune_demo --ensure-quick-accounts
 cd ..
 ```
 
-The last command is destructive to **all app data in the isolated demo database**, not only seeded rows. It creates and checks a consistent SQLite backup in `.demo_backups/` first, preserving admin accounts. It never deletes prior backups. On an existing demo, decide whether to retain its work before deliberately running the reset. Both paths are gitignored; keep backups private. The historical `backend/db.sqlite3` has unclassified records and is not reset or migrated by these commands. The legacy `seed.py` and `seed_demo_accounts.py` are disabled. Historical migrations and legitimate multi-region language/place recognition remain; existing real records are not changed to Pune.
+The command above does not delete or replace records. The separate `--confirm-reset-demo` option is destructive to **all app data in the isolated demo database**; it first creates a checked backup in `.demo_backups/`, preserves admin accounts, and never deletes previous backups. Do not use it unless a reset is intended. Both paths are gitignored; keep backups private. The historical `backend/db.sqlite3` has unclassified records and is not reset or migrated by these commands. The legacy `seed.py` and `seed_demo_accounts.py` are disabled. Historical migrations and legitimate multi-region language/place recognition remain; existing real records are not changed to Pune.
 
 Start the backend from the repo root with:
 
@@ -58,7 +72,9 @@ The isolated demo was initialized with 20 farmers, 15 owners, 30 operators and 6
 
 Chromium browser automation logged in through all four Quick Access buttons and successfully decoded all 60 listing images. It also created and edited one temporary listing via the Owner form, exercising GPS, map, search and reverse lookup; GPS was emulated and geocoding provider responses mocked. The temporary listing was removed afterwards. These checks do not verify external tiles, a real GPS device, the live geocoder, payment provider, or every visual layout. The SQLite API suite passed 140 tests with one PostgreSQL-only test skipped. The original database and backups were not deleted.
 
-## Quick Demo Access verification
+## Earlier Quick Demo Access verification
+
+The following describes the earlier one-click implementation, not the current manual-login autofill.
 
 The one-click cards were exercised in Chromium against a freshly seeded isolated database: all four roles displayed their database-verified emails and authenticated into their own dashboards. Manual login also worked with demo access disabled. A production build made with the demo flag set and a development server without the flag showed no demo UI; an unavailable demo account was disabled. API tests cover missing/changed/inactive accounts and reject the endpoint in production and for non-demo or symlinked databases. The API suite ran 145 tests: 144 passed, one PostgreSQL-only test skipped.
 

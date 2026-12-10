@@ -88,6 +88,21 @@ function Get-AgriRentSetting {
     return $DefaultValue
 }
 
+function Get-AgriRentDemoEnvironmentOverrides {
+    param([hashtable]$EnvironmentValues = @{})
+    $values = @{}
+    foreach ($name in $EnvironmentValues.Keys) { $values[$name] = $EnvironmentValues[$name] }
+    # Explicitly discard any inherited or dotenv database and payment secrets.
+    foreach ($name in @('DATABASE_URL', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_HOST', 'DB_PORT',
+                         'RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET')) {
+        $values[$name] = ''
+    }
+    $values['AGRIRENT_USE_DEMO_DB'] = '1'
+    $values['DEBUG'] = 'True'
+    $values['ALLOWED_HOSTS'] = 'localhost,127.0.0.1,[::1]'
+    return $values
+}
+
 function Invoke-AgriRentNativeCommand {
     [CmdletBinding()]
     param(
@@ -507,6 +522,7 @@ Export-ModuleMember -Function @(
     'Test-AgriRentWindows',
     'Get-AgriRentDotEnvValues',
     'Get-AgriRentSetting',
+    'Get-AgriRentDemoEnvironmentOverrides',
     'Invoke-AgriRentNativeCommand',
     'Resolve-AgriRentExecutable',
     'Get-AgriRentPythonCandidates',

@@ -29,31 +29,33 @@ MACHINES = [
 ]
 
 
-def create_demo_data():
-    people = {}
-    for role, prefix, count in DEMO_ACCOUNT_ROLES:
-        users = []
-        for i in range(1, count + 1):
-            username = f'{prefix}{i:02d}'
-            # The names and email addresses are explicitly fictitious.
-            user = User.objects.create_user(username=username, email=f'{username}@example.test', password=PASSWORD,
-                first_name='Demo', last_name=f'{role} {i:02d}', role=role, is_verified=True, is_email_verified=True,
-                aadhaar_kyc_status='Not Started', aadhaar_number_masked='', phone_number='')
-            users.append(user)
-        people[role] = users
-    for i, user in enumerate(people['Operator']):
+def create_demo_person(role, number):
+    """Create one fictional seed identity and its operator profile, if needed."""
+    prefix = next(prefix for item_role, prefix, _ in DEMO_ACCOUNT_ROLES if item_role == role)
+    username = f'{prefix}{number:02d}'
+    user = User.objects.create_user(username=username, email=f'{username}@example.test', password=PASSWORD,
+        first_name='Demo', last_name=f'{role} {number:02d}', role=role, is_verified=True, is_email_verified=True,
+        aadhaar_kyc_status='Not Started', aadhaar_number_masked='', phone_number='')
+    if role == 'Operator':
+        i = number - 1
         town, _, _ = LOCATIONS[i % len(LOCATIONS)]
-        # Seeded qualifications are fictional. Live position is never seeded.
         skills = ['Tractor', 'Rotavator', 'Seeder', 'Sprayer', 'Other Agricultural Machinery']
         if i % 3 == 0:
             skills.append('Harvester')
-        OperatorProfile.objects.create(user=user, full_name=f'Demo Operator {i+1:02d}',
+        OperatorProfile.objects.create(user=user, full_name=f'Demo Operator {number:02d}',
             verification_status='Verified', verification_notes='Fictional demo verification; not a real credential.',
             skills=['Fictional demo machinery operation'], supported_machinery=skills,
             service_area=f'{town}, Pune district (demo)', service_radius_km=25 if i % 2 else 35,
             current_latitude=None, current_longitude=None, is_online=False, is_available=False,
             current_work_status='Offline', working_hours='06:00 AM - 06:00 PM',
             license_number='', hourly_compensation_rate=Decimal(str(180 + (i % 5)*30)), experience_years=2+i%8)
+    return user
+
+
+def create_demo_data():
+    people = {}
+    for role, _prefix, count in DEMO_ACCOUNT_ROLES:
+        people[role] = [create_demo_person(role, i) for i in range(1, count + 1)]
     for i in range(60):
         town, lat, lng = LOCATIONS[i % len(LOCATIONS)]
         category, title, price, image, author, license_name, source = MACHINES[i % len(MACHINES)]

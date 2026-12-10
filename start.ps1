@@ -3,7 +3,8 @@ param(
     [ValidateSet('Start', 'Stop', 'Restart')]
     [string]$Action = 'Start',
     [switch]$InstallMissingTools,
-    [switch]$AllowRemoteDatabaseMigrations
+    [switch]$AllowRemoteDatabaseMigrations,
+    [switch]$UseConfiguredDatabase
 )
 
 Set-StrictMode -Version 2.0
@@ -475,6 +476,7 @@ function Start-ManagedService {
     if ($state.Status -eq 'Managed') {
         try {
             if (Test-ServiceHealth -Service $Service -BackendHealthUrl ([string]$state.Record.HealthUrl) -FrontendHealthUrl ([string]$state.Record.HealthUrl)) {
+                if ($Config.DemoMode) { throw "$Service is already running; use .\restart.ps1 to ensure demo configuration is applied." }
                 Write-Host "$Service is already running and healthy (PID $($state.Record.ProcessId), port $($state.Record.Port))." -ForegroundColor Green
                 return $false
             }
@@ -494,6 +496,7 @@ function Start-ManagedService {
     if (-not (Test-TcpPortBindable -HostValue $bindHost -Port $port)) {
         if (Test-TcpPortListening -HostValue $connectHost -Port $port) {
             if (Test-ServiceHealth -Service $Service -BackendHealthUrl $Config.BackendHealthUrl -FrontendHealthUrl $Config.FrontendHealthUrl) {
+                if ($Config.DemoMode) { throw "An unmanaged $Service is listening on port $port; cannot verify its database. Stop it yourself before starting demo mode." }
                 Write-Warning "A healthy $Service already responds on port $port but is unmanaged by this checkout. It was left untouched."
                 return $false
             }
@@ -520,6 +523,10 @@ throw "Cannot start ${Service}: port $port is occupied or cannot be safely bound
         foreach ($name in $Config.FrontendEnvironmentOverrides.Keys) {
             $environmentOverrides[$name] = $Config.FrontendEnvironmentOverrides[$name]
         }
+        # Enable fictional credential autofill for this local Vite dev process only.
+        # This does not select, seed, reset, or change the configured database.
+        $environmentOverrides['VITE_ENABLE_PUNE_DEMO'] = if ($Config.DemoMode) { 'true' } else { 'false' }
+        if ($Config.DemoMode) { $environmentOverrides['VITE_API_BASE_URL'] = '' }
         $environmentOverrides['AGRIRENT_BACKEND_ORIGIN'] = $Config.BackendOrigin
         $environmentOverrides['AGRIRENT_FRONTEND_BIND_HOST'] = $bindHost
         $environmentOverrides['AGRIRENT_FRONTEND_PORT'] = [string]$port
@@ -609,6 +616,14 @@ function Get-AgriRentRuntimeConfig {
     $frontendBindHost = Get-ValidatedHost -Name 'AGRIRENT_FRONTEND_BIND_HOST' -Value (Get-AgriRentSetting -Name 'AGRIRENT_FRONTEND_BIND_HOST' -DefaultValue '0.0.0.0' -DotEnvValues $controlValues)
     $frontendConnectHost = Get-ValidatedHost -Name 'AGRIRENT_FRONTEND_CONNECT_HOST' -Value (Get-AgriRentSetting -Name 'AGRIRENT_FRONTEND_CONNECT_HOST' -DefaultValue '127.0.0.1' -DotEnvValues $controlValues)
 
+    if (-not $UseConfiguredDatabase) {
+        # Public demo credentials are available only to this machine.
+        $backendBindHost = '127.0.0.1'
+        $backendConnectHost = '127.0.0.1'
+        $frontendBindHost = '127.0.0.1'
+        $frontendConnectHost = '127.0.0.1'
+    }
+
     $startTimeoutText = Get-AgriRentSetting -Name 'AGRIRENT_START_TIMEOUT' -DefaultValue '30' -DotEnvValues $controlValues
     $stopTimeoutText = Get-AgriRentSetting -Name 'AGRIRENT_STOP_TIMEOUT' -DefaultValue '10' -DotEnvValues $controlValues
     if ($startTimeoutText -notmatch '^\d{1,3}$' -or [int]$startTimeoutText -lt 1 -or [int]$startTimeoutText -gt 300) {
@@ -620,6 +635,7 @@ function Get-AgriRentRuntimeConfig {
 
     $backendOrigin = Get-AgriRentSetting -Name 'AGRIRENT_BACKEND_ORIGIN' `
         -DefaultValue ("http://{0}:{1}" -f (Format-UrlHost $backendConnectHost), $backendPort) -DotEnvValues $controlValues
+    if (-not $UseConfiguredDatabase) { $backendOrigin = "http://127.0.0.1:$backendPort" }
     $backendOrigin = $backendOrigin.Trim().TrimEnd('/')
     $parsedBackendOrigin = $null
     if (-not [System.Uri]::TryCreate($backendOrigin, [System.UriKind]::Absolute, [ref]$parsedBackendOrigin) -or
@@ -632,6 +648,10 @@ function Get-AgriRentRuntimeConfig {
         -DefaultValue ($backendOrigin + '/api/health/') -DotEnvValues $controlValues
     $frontendHealthUrl = Get-AgriRentSetting -Name 'AGRIRENT_FRONTEND_HEALTH_URL' `
         -DefaultValue ("http://{0}:{1}" -f (Format-UrlHost $frontendConnectHost), $frontendPort) -DotEnvValues $controlValues
+    if (-not $UseConfiguredDatabase) {
+        $backendHealthUrl = $backendOrigin + '/api/health/'
+        $frontendHealthUrl = "http://127.0.0.1:$frontendPort"
+    }
     foreach ($url in @($backendHealthUrl, $frontendHealthUrl)) {
         $parsedHealth = $null
         if (-not [System.Uri]::TryCreate($url, [System.UriKind]::Absolute, [ref]$parsedHealth) -or
@@ -673,14 +693,20 @@ function Get-AgriRentRuntimeConfig {
     }
     $manageScript = Join-Path $backendDirectory 'manage.py'
 
+    $backendOverrides = Get-AgriRentDotEnvValues -Files @($backendEnvironment, $rootEnvironment)
+    if (-not $UseConfiguredDatabase) {
+        $backendOverrides = Get-AgriRentDemoEnvironmentOverrides -EnvironmentValues $backendOverrides
+    }
+
     return @{
         Root = $Root
+        DemoMode = (-not $UseConfiguredDatabase)
         BackendDirectory = $backendDirectory
         FrontendDirectory = $frontendDirectory
         BackendOrigin = $backendOrigin
         BackendHealthUrl = $backendHealthUrl
         FrontendHealthUrl = $frontendHealthUrl
-        BackendEnvironmentOverrides = (Get-AgriRentDotEnvValues -Files @($backendEnvironment, $rootEnvironment))
+        BackendEnvironmentOverrides = $backendOverrides
         FrontendEnvironmentOverrides = (Get-AgriRentDotEnvValues -Files @($frontendEnvironment, $rootEnvironment) -Prefix 'VITE_')
         Ports = @{ backend = $backendPort; frontend = $frontendPort }
         BindHosts = @{ backend = $backendBindHost; frontend = $frontendBindHost }
@@ -735,6 +761,7 @@ try {
         $setupParameters = @{}
         if ($InstallMissingTools) { $setupParameters['InstallMissingTools'] = $true }
         if ($AllowRemoteDatabaseMigrations) { $setupParameters['AllowRemoteDatabaseMigrations'] = $true }
+        if ($UseConfiguredDatabase) { $setupParameters['UseConfiguredDatabase'] = $true }
         Write-Host 'Checking project dependencies and database setup...' -ForegroundColor Cyan
         & $setupScript @setupParameters
 
