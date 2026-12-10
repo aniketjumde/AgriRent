@@ -5,7 +5,7 @@ import OperatorActiveJob from '../components/OperatorActiveJob';
 import {
   Tractor, CheckCircle, DollarSign, Check, RefreshCw, Radio, ChevronRight,
   User, CheckCircle2, Bell, Settings, LayoutDashboard, History, Activity,
-  Search, TrendingUp, Star
+  Search, TrendingUp, Star, MessageCircle
 } from 'lucide-react';
 
 class ActiveJobErrorBoundary extends Component {
@@ -19,7 +19,7 @@ class ActiveJobErrorBoundary extends Component {
     if (this.state.hasError) {
       return (
         <section className="space-y-4 rounded-2xl border border-amber-200 bg-amber-50 p-6 text-slate-800" role="alert">
-          <h2 className="text-xl font-bold">Active Job &amp; Live Tracking could not be displayed</h2>
+          <h2 className="flex items-center gap-2 text-xl font-bold"><MessageCircle className="h-5 w-5" aria-hidden="true" />Active Job &amp; Live Tracking could not be displayed</h2>
           <p className="text-sm">The tracking view encountered a display error. Your job data has not been changed. Retry the view or refresh the page.</p>
           <button className="rounded-lg bg-emerald-700 px-4 py-2 font-semibold text-white" onClick={() => this.setState({ hasError: false })}>Retry</button>
         </section>
