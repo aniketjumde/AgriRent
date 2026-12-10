@@ -71,7 +71,8 @@ def operator_work_status(profile):
         booking__equipment_returned_at__isnull=True,
     )
     busy = jobs.filter(Q(status__in=PHYSICAL_ASSIGNMENT_STATUSES) |
-                       Q(status='ACCEPTED', booking__start_date__lte=now, booking__end_date__gt=now)).exists()
+                       Q(status='ACCEPTED', booking__status__in=('Approved', 'Awaiting Dispatch'),
+                         booking__start_date__lte=now, booking__end_date__gt=now)).exists()
     return 'On Job' if busy else ('Available' if profile.is_online and profile.is_available else 'Offline')
 
 
