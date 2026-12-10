@@ -3,6 +3,11 @@ from decimal import Decimal
 from .models import User, Equipment, OperatorProfile
 
 PASSWORD = 'PuneDemo!2026'
+DEMO_ACCOUNT_ROLES = (
+    ('Farmer', 'demo_farmer_', 20),
+    ('Owner', 'demo_owner_', 15),
+    ('Operator', 'demo_operator_', 30),
+)
 # Town-centre coordinates for fictional demo inventory, not live operator GPS.
 LOCATIONS = [
  ('Pune',18.5204,73.8567), ('Hinjawadi',18.5912,73.7389), ('Wakad',18.5975,73.7637),
@@ -26,10 +31,10 @@ MACHINES = [
 
 def create_demo_data():
     people = {}
-    for role, count, prefix in [('Farmer', 20, 'farmer'), ('Owner', 15, 'owner'), ('Operator', 30, 'operator')]:
+    for role, prefix, count in DEMO_ACCOUNT_ROLES:
         users = []
         for i in range(1, count + 1):
-            username = f'demo_{prefix}_{i:02d}'
+            username = f'{prefix}{i:02d}'
             # The names and email addresses are explicitly fictitious.
             user = User.objects.create_user(username=username, email=f'{username}@example.test', password=PASSWORD,
                 first_name='Demo', last_name=f'{role} {i:02d}', role=role, is_verified=True, is_email_verified=True,
