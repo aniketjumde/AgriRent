@@ -1,4 +1,3 @@
-import numpy as np
 
 # Base hourly rates for equipment categories
 BASE_RATES = {
@@ -12,7 +11,7 @@ BASE_RATES = {
 }
 
 
-def predict_price(equipment_type, demand, season, latitude=11.0168, longitude=76.9558):
+def predict_price(equipment_type, demand, season, latitude=None, longitude=None):
     """
     Predict optimal rental prices using a combination of base rates,
     demand modifiers, seasonal factors, and geospatial adjustments.
@@ -54,13 +53,10 @@ def predict_price(equipment_type, demand, season, latitude=11.0168, longitude=76
     elif season == "Off-season":
         season_mult = 0.80
         
-    # Geospatial modifier (mock distance to high demand centers)
-    # Coimbatore (11.0168, 76.9558) acts as high demand center.
-    # The closer, the slightly higher the demand/price.
-    coimbatore_lat, coimbatore_lon = 11.0168, 76.9558
-    distance = np.sqrt((float(latitude) - coimbatore_lat)**2 + (float(longitude) - coimbatore_lon)**2)
-    geo_mult = max(0.9, 1.15 - (distance * 0.05)) # max 15% increase near Coimbatore, min 10% decrease far away
-    
+    # No fabricated geographic demand centre: estimates use stated category,
+    # demand and season only until a verified regional pricing model is available.
+    geo_mult = 1.0
+
     # Calculate recommended price
     recommended = base_price * demand_mult * season_mult * geo_mult
     

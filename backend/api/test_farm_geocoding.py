@@ -1,3 +1,4 @@
+from django.utils import timezone as gps_test_timezone
 from datetime import timedelta
 from unittest.mock import Mock, patch
 from django.test import TestCase, override_settings
@@ -49,7 +50,7 @@ class FarmGeocodingTests(TestCase):
     def test_quote_to_booking_to_operator_uses_supplied_location(self):
         equipment = Equipment.objects.create(owner=self.owner, title='Geo tractor', category='Tractor', description='test',
             rental_price_per_hour=500, approval_status='Approved', is_available=True, location_latitude=18.52, location_longitude=73.85)
-        profile = OperatorProfile.objects.create(user=self.op, verification_status='Verified', is_online=True, is_available=True,
+        profile = OperatorProfile.objects.create(user=self.op, verification_status='Verified', is_online=True, location_updated_at=gps_test_timezone.now(), is_available=True,
             supported_machinery=['Tractor'], service_radius_km=100, current_latitude=18.52, current_longitude=73.85)
         start = timezone.now() + timedelta(days=3)
         quote_body = {'equipment_id':equipment.id, 'start_date':start.isoformat(), 'end_date':(start+timedelta(hours=4)).isoformat(),

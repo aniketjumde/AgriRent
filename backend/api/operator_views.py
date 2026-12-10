@@ -23,7 +23,7 @@ from .workflow_service import (
     BookingTransitionError, _release_operator_availability, TERMINAL_BOOKING_STATUSES,
 )
 from .booking_services import BookingWorkflowError, parse_bool
-from ai.job_matcher import rank_matching_operators_for_booking, haversine_distance, operator_eligible, schedule_conflicts
+from ai.job_matcher import rank_matching_operators_for_booking, haversine_distance, operator_eligible, schedule_conflicts, location_is_fresh
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +129,7 @@ def update_operator_availability_view(request):
                 return Response({"error": "Operator coordinates are out of range."}, status=status.HTTP_400_BAD_REQUEST)
             profile.current_latitude = latitude
             profile.current_longitude = longitude
+            profile.location_updated_at = timezone.now()
         if 'is_online' in request.data and profile.is_online and not coordinates_supplied:
             return Response({"error": "A fresh latitude and longitude are required when going online."}, status=status.HTTP_400_BAD_REQUEST)
     except (ValueError, TypeError, BookingWorkflowError) as exc:
@@ -165,6 +166,8 @@ def list_nearby_online_operators_view(request):
     )
     results = []
     for profile in operators:
+        if not location_is_fresh(profile):
+            continue
         if machinery_type and machinery_type not in (profile.supported_machinery or []):
             continue
         distance = haversine_distance(lat, lng, profile.current_latitude, profile.current_longitude)
@@ -817,6 +820,7 @@ def update_job_status_transition_view(request, pk):
                 assignment.current_operator_lng = longitude
                 assignment.operator.current_latitude = latitude
                 assignment.operator.current_longitude = longitude
+                assignment.operator.location_updated_at = timezone.now()
             if 'estimated_arrival_minutes' in request.data:
                 try:
                     eta_minutes = int(request.data['estimated_arrival_minutes'])
@@ -828,7 +832,7 @@ def update_job_status_transition_view(request, pk):
                 assignment.eta_timestamp = now + timezone.timedelta(minutes=eta_minutes)
 
             if 'latitude' in request.data:
-                assignment.operator.save(update_fields=['current_latitude', 'current_longitude', 'updated_at'])
+                assignment.operator.save(update_fields=['current_latitude', 'current_longitude', 'location_updated_at', 'updated_at'])
             assignment.status = target_status
             assignment.status_notes = note
             # Recalculate when the target changes from pickup to farm; never carry
@@ -966,7 +970,8 @@ def update_operator_location_view(request, pk):
         assignment.save(update_fields=['current_operator_lat', 'current_operator_lng', 'estimated_travel_distance_km', 'estimated_arrival_minutes', 'eta_timestamp'])
         assignment.operator.current_latitude = lat
         assignment.operator.current_longitude = lng
-        assignment.operator.save(update_fields=['current_latitude', 'current_longitude', 'updated_at'])
+        assignment.operator.location_updated_at = timezone.now()
+        assignment.operator.save(update_fields=['current_latitude', 'current_longitude', 'location_updated_at', 'updated_at'])
         return Response({"assignment_id": assignment.id, "status": assignment.status, "current_lat": lat, "current_lng": lng, "estimated_travel_distance_km": None, "estimated_arrival_minutes": None, "eta_timestamp": None})
     dist_km = haversine_distance(lat, lng, target_lat, target_lng)
     assignment.estimated_travel_distance_km = round(dist_km, 1)
@@ -980,7 +985,8 @@ def update_operator_location_view(request, pk):
     # Also update operator profile current coords
     assignment.operator.current_latitude = lat
     assignment.operator.current_longitude = lng
-    assignment.operator.save(update_fields=['current_latitude', 'current_longitude', 'updated_at'])
+    assignment.operator.location_updated_at = timezone.now()
+    assignment.operator.save(update_fields=['current_latitude', 'current_longitude', 'location_updated_at', 'updated_at'])
 
     return Response({
         "assignment_id": assignment.id,

@@ -47,6 +47,33 @@ class PuneDemoSeedTests(TestCase):
         login = self.client.post('/api/auth/login/', {'username':self.farmer.username, 'password':PASSWORD}, format='json')
         self.assertEqual(login.status_code, 200, login.data)
 
+    def test_quick_access_logins(self):
+        User.objects.create_superuser(username='demo_admin', email='demo_admin@example.test',
+            password=PASSWORD, role='Admin', is_verified=True, is_email_verified=True)
+        for role in ('farmer', 'owner', 'operator', 'admin'):
+            username = 'demo_admin' if role == 'admin' else f'demo_{role}_01'
+            with self.subTest(username=username):
+                response = self.client.post('/api/auth/login/', {'username': username, 'password': PASSWORD}, format='json')
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual(response.data['user']['role'], role.capitalize())
+
+    def test_stale_location_is_not_eligible(self):
+        from ai.job_matcher import location_is_fresh
+        self.client.force_authenticate(self.operator.user)
+        response = self.client.post('/api/operator/availability/', {'is_online': True, 'is_available': True,
+            'current_latitude': 18.5204, 'current_longitude': 73.8567}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.operator.refresh_from_db()
+        self.assertTrue(location_is_fresh(self.operator))
+        self.operator.location_updated_at = timezone.now() - timedelta(minutes=16)
+        self.operator.save()
+        self.operator.refresh_from_db()
+        self.assertFalse(location_is_fresh(self.operator))
+        self.client.force_authenticate(self.farmer)
+        nearby = self.client.get('/api/operator/nearby/', {'latitude': 18.5204, 'longitude': 73.8567})
+        self.assertEqual(nearby.status_code, 200, getattr(nearby, 'data', None))
+        self.assertNotIn(self.operator.id, [o['id'] for o in nearby.data])
+
     def test_command_refuses_in_memory_or_unconfirmed_database(self):
         with self.assertRaises(CommandError):
             call_command('reset_seed_pune_demo', confirm_reset_demo=True)

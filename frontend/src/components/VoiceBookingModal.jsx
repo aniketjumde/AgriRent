@@ -548,7 +548,7 @@ export default function VoiceBookingModal({ isOpen, onClose, onBookingCreated, o
                   handleManualSubmit();
                 }
               }}
-              placeholder='e.g. "Book a tractor in Salem for tomorrow" or "Naalaikku Salem-la tractor venum"'
+              placeholder='e.g. "Book a tractor in Pune for tomorrow" or "Naalaikku Pune-la tractor venum"'
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-700 dark:text-slate-300 resize-none focus:outline-none focus:ring-2 focus:ring-emerald-500"
             />
             <button

@@ -1,3 +1,4 @@
+from django.utils import timezone as gps_test_timezone
 import hashlib
 import hmac
 import json
@@ -41,7 +42,7 @@ class OperatorModuleTests(TestCase):
             current_latitude=11.0168,
             current_longitude=76.9558,
             is_available=True,
-            is_online=True,
+            is_online=True, location_updated_at=gps_test_timezone.now(),
             current_work_status='Available',
             verification_status='Verified',
             hourly_compensation_rate=250.00

@@ -18,13 +18,13 @@ class OperatorProfileSerializer(serializers.ModelSerializer):
         fields = (
             'id', 'user_id', 'username', 'full_name', 'phone', 'experience_years',
             'skills', 'supported_machinery', 'service_area', 'service_radius_km',
-            'current_latitude', 'current_longitude', 'working_hours', 'is_available', 'is_online', 'last_seen_at',
+            'current_latitude', 'current_longitude', 'working_hours', 'is_available', 'is_online', 'last_seen_at', 'location_updated_at',
             'current_work_status', 'verification_status', 'verification_notes',
             'license_number', 'document_url', 'hourly_compensation_rate',
             'total_jobs_completed', 'reliability_score', 'aadhaar_kyc_status',
             'created_at', 'updated_at'
         )
-        read_only_fields = ('user_id', 'username', 'verification_status', 'reliability_score', 'aadhaar_kyc_status', 'total_jobs_completed')
+        read_only_fields = ('location_updated_at', 'user_id', 'username', 'verification_status', 'reliability_score', 'aadhaar_kyc_status', 'total_jobs_completed')
 
 
 class UserSerializer(serializers.ModelSerializer):

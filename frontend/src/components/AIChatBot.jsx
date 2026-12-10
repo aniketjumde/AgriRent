@@ -32,7 +32,7 @@ export default function AIChatBot() {
 
   const quickQuestions = {
     en: [
-      "I need a tractor near Coimbatore.",
+      "I need a tractor near Pune.",
       "Which equipment is suitable for paddy harvesting?",
       "What is the rental cost of a harvester?"
     ],
