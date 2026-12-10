@@ -44,7 +44,7 @@ class FarmGeocodingTests(TestCase):
         get.side_effect = requests.Timeout()
         response = self.client.post('/api/location/geocode/', {'action':'reverse','latitude':18.5,'longitude':73.8}, format='json')
         self.assertEqual(response.status_code, 502)
-        self.client.force_authenticate(self.owner)
+        self.client.force_authenticate(self.op)
         self.assertEqual(self.client.post('/api/location/geocode/', {'action':'search','query':'Test Village'}, format='json').status_code, 403)
 
     def test_quote_to_booking_to_operator_uses_supplied_location(self):

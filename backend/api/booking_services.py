@@ -171,6 +171,8 @@ def quote_snapshot_for_request(user, data):
         insurance_opt_in=payload['insurance_opt_in'],
         micro_rental_shared=payload['micro_rental_shared'],
     )
+    # Bind the quoted pickup point so an owner edit cannot leave a stale transport price.
+    payload['equipment_location'] = quote['equipment_location']
     equipment = Equipment.objects.get(pk=payload['equipment_id'], approval_status='Approved')
     now = timezone.now()
     # Keep quote snapshots bounded without deleting quotes already attached to a booking.
@@ -269,6 +271,15 @@ def _create_booking_for_quote(user, request_data, quote, equipment):
         raise BookingWorkflowError('Equipment is marked unavailable for maintenance.', 409)
 
     quote_payload = quote.payload
+    quoted_location = quote_payload.get('equipment_location') or {}
+    try:
+        unchanged = (Decimal(str(quoted_location['latitude'])) == equipment.location_latitude
+            and Decimal(str(quoted_location['longitude'])) == equipment.location_longitude
+            and quoted_location['address'] == equipment.address)
+    except (KeyError, ValueError, TypeError, InvalidOperation):
+        unchanged = False
+    if not unchanged:
+        raise BookingWorkflowError('Equipment location has changed. Request a fresh quote.', 409)
     if int(request_data.get('equipment') or request_data.get('equipment_id') or 0) != quote.equipment_id:
         raise BookingWorkflowError('equipment does not match the accepted quote.', 409)
     for name in (

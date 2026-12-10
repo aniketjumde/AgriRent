@@ -42,8 +42,8 @@ def get_razorpay_client():
         raise PaymentConfigurationError("Razorpay credentials are not configured.")
     if not key_id.startswith(("rzp_test_", "rzp_live_")):
         raise PaymentConfigurationError("The Razorpay key ID has an invalid format.")
-    if getattr(settings, 'AGRIRENT_TEST_MODE', False) and key_id.startswith('rzp_live_'):
-        raise PaymentConfigurationError("Live Razorpay credentials are disabled in test mode.")
+    if (getattr(settings, 'AGRIRENT_TEST_MODE', False) or getattr(settings, 'AGRIRENT_DEMO_MODE', False)) and key_id.startswith('rzp_live_'):
+        raise PaymentConfigurationError("Live Razorpay credentials are disabled in test and isolated demo mode.")
 
     try:
         return razorpay.Client(auth=(key_id, key_secret))

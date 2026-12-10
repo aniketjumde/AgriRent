@@ -74,6 +74,7 @@ WSGI_APPLICATION = 'agrirent.wsgi.application'
 # even if production database environment variables are present. Test runs must
 # never target a configured production Supabase/PostgreSQL database.
 AGRIRENT_TEST_MODE = os.environ.get('AGRIRENT_TEST_MODE', '').lower() in {'1', 'true', 'yes'} or 'test' in sys.argv[1:]
+AGRIRENT_DEMO_MODE = not AGRIRENT_TEST_MODE and os.environ.get('AGRIRENT_USE_DEMO_DB') == '1'
 
 DATABASE_URL = os.environ.get('DATABASE_URL')
 DB_NAME = os.environ.get('DB_NAME', '')
@@ -105,11 +106,12 @@ if AGRIRENT_TEST_MODE:
             'TEST': {'NAME': ':memory:'},
         }
     }
-elif os.environ.get('AGRIRENT_USE_DEMO_DB') == '1':
+elif AGRIRENT_DEMO_MODE:
     # Explicit, isolated SQLite demo mode: never redirect a configured remote DB.
-    if not DEBUG or DATABASE_URL or DB_NAME or DB_USER or DB_HOST:
-        raise RuntimeError('Demo database mode requires DEBUG and no configured database connection.')
-    DATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': BASE_DIR / 'demo.sqlite3'}}
+    demo_path = BASE_DIR / 'demo.sqlite3'
+    if not DEBUG or any((DATABASE_URL, DB_NAME, DB_USER, DB_HOST, DB_PASSWORD, DB_PORT)) or demo_path.is_symlink():
+        raise RuntimeError('Demo database mode requires DEBUG, a non-symlink demo DB and no configured database connection.')
+    DATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': demo_path}}
 elif DATABASE_URL and not is_placeholder_database_url(DATABASE_URL):
     parsed_db = urllib.parse.urlparse(DATABASE_URL)
     query_params = urllib.parse.parse_qs(parsed_db.query)
@@ -265,6 +267,8 @@ else:
 RAZORPAY_KEY_ID = os.environ.get('RAZORPAY_KEY_ID', '').strip()
 RAZORPAY_KEY_SECRET = os.environ.get('RAZORPAY_KEY_SECRET', '').strip()
 RAZORPAY_WEBHOOK_SECRET = os.environ.get('RAZORPAY_WEBHOOK_SECRET', '').strip()
+if AGRIRENT_DEMO_MODE and RAZORPAY_KEY_ID.startswith('rzp_live_'):
+    raise RuntimeError('Live payment credentials are not permitted in isolated demo mode.')
 
 # Nominatim-compatible provider. Deployments with significant usage should use
 # their own compliant service; all app instances must share the same database gate.

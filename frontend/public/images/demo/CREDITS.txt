@@ -18,6 +18,3 @@ License: https://creativecommons.org/licenses/by-sa/3.0/
 Plough: Amanda Slater, Valtra N101 tractor with Kverneland LD 100 plough, CC BY-SA 2.0
 Source: https://commons.wikimedia.org/wiki/File:Valtra_N101_tractor_with_Kverneland_LD_100_plough.jpg
 License: https://creativecommons.org/licenses/by-sa/2.0/
-Field cultivator: Daniel X. O'Neil, Field cultivator, Ohio, CC BY 2.0
-Source: https://commons.wikimedia.org/wiki/File:Field_cultivator,_Ohio.jpg
-License: https://creativecommons.org/licenses/by/2.0/

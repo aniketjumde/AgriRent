@@ -27,7 +27,7 @@ class Command(BaseCommand):
         if (os.environ.get('AGRIRENT_USE_DEMO_DB') != '1' or not settings.DEBUG or
                 connection.vendor != 'sqlite' or not dbname or str(dbname) == ':memory:' or
                 Path(dbname).resolve() != expected or os.environ.get('DATABASE_URL') or
-                any(os.environ.get(k) for k in ('DB_NAME', 'DB_USER', 'DB_HOST'))):
+                any(os.environ.get(k) for k in ('DB_NAME', 'DB_USER', 'DB_HOST', 'DB_PASSWORD', 'DB_PORT'))):
             raise CommandError('Refusing reset: only the explicitly selected isolated demo.sqlite3 is supported.')
         if not options['confirm_reset_demo']:
             raise CommandError('Destructive demo reset requires --confirm-reset-demo.')

@@ -33,7 +33,7 @@ class BookingLifecycleTestCase(TestCase):
             category='Tractor',
             description='Standard farm tractor',
             owner=self.owner,
-            address='Pune, Maharashtra',
+            address='Pune, Maharashtra', location_latitude=18.5204, location_longitude=73.8567,
             rental_price_per_hour=450.0,
             is_available=True,
             is_verified=True,

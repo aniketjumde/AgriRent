@@ -30,11 +30,11 @@ def parse_voice_text(text):
     Parses a speech-to-text transcript (English or Tamil) to extract
     equipment type, start date, and location.
     
-    Example: "Naalaiku tractor venum Coimbatore-la"
+    Example: "Book a tractor tomorrow in Pune"
     Returns: {
         "equipment_type": "Tractor",
         "booking_date": "2026-06-19",
-        "location": "Coimbatore",
+        "location": "Pune",
         "status": "success",
         "message": "Successfully parsed request"
     }
@@ -88,12 +88,8 @@ def parse_voice_text(text):
         booking_date = datetime.today() + timedelta(days=1)
         
     # 3. Extract Location
-    # Common locations in South India/Tamil Nadu and standard cities
-    locations = [
-        "pune", "baramati", "shirur", "coimbatore", "salem", "pollachi", "madurai", "chennai", "trichy", "thanjavur",
-        "erode", "tiruppur", "karur", "dindigul", "ooty", "namakkal", "dharmapuri", 
-        "salem", "theni", "vellore", "kanyakumari", "delhi", "mumbai", "bengaluru"
-    ]
+    # Recognized cities; no city is assumed when none is mentioned.
+    locations = ["pune", "baramati", "shirur", "mumbai", "delhi", "bengaluru"]
     extracted_location = None
     for loc in locations:
         if loc in text_lower:

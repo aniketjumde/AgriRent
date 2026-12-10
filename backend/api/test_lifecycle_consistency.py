@@ -14,7 +14,7 @@ class TerminalBookingConsistencyTests(TestCase):
         self.operator = User.objects.create_user(username='cons_op', email='cons-op@example.test', password='test', role='Operator')
         self.admin = User.objects.create_user(username='cons_admin', email='cons-admin@example.test', password='test', role='Admin')
         self.profile = OperatorProfile.objects.create(user=self.operator, is_online=True, is_available=True, current_work_status='On Job')
-        self.equipment = Equipment.objects.create(owner=self.owner, title='Test tractor', category='Tractor', description='test', rental_price_per_hour=100, approval_status='Approved')
+        self.equipment = Equipment.objects.create(owner=self.owner, title='Test tractor', category='Tractor', description='test', rental_price_per_hour=100, approval_status='Approved', location_latitude=18.52, location_longitude=73.85, address='Pune')
         self.client = APIClient()
 
     def make_job(self, booking_status='Completed', assignment_status='ACCEPTED'):
