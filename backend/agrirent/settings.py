@@ -263,10 +263,15 @@ else:
         'http://127.0.0.1:3000',
     ]
 
-# Razorpay credentials must be supplied through the environment. Never use fake defaults.
-RAZORPAY_KEY_ID = os.environ.get('RAZORPAY_KEY_ID', '').strip()
-RAZORPAY_KEY_SECRET = os.environ.get('RAZORPAY_KEY_SECRET', '').strip()
-RAZORPAY_WEBHOOK_SECRET = os.environ.get('RAZORPAY_WEBHOOK_SECRET', '').strip()
+# Explicit process environment wins, including deliberately empty values.
+# A direct local Django startup may fall back to backend/.env for payment keys
+# only. Production, automated tests and isolated demos never read this fallback.
+from .payment_config import payment_settings
+_payment_settings = payment_settings(os.environ, BASE_DIR / '.env',
+    allow_local_file=DEBUG and not AGRIRENT_TEST_MODE and not AGRIRENT_DEMO_MODE)
+RAZORPAY_KEY_ID = _payment_settings['RAZORPAY_KEY_ID']
+RAZORPAY_KEY_SECRET = _payment_settings['RAZORPAY_KEY_SECRET']
+RAZORPAY_WEBHOOK_SECRET = _payment_settings['RAZORPAY_WEBHOOK_SECRET']
 if AGRIRENT_DEMO_MODE and RAZORPAY_KEY_ID.startswith('rzp_live_'):
     raise RuntimeError('Live payment credentials are not permitted in isolated demo mode.')
 
