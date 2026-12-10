@@ -75,6 +75,7 @@ def booking_actions(booking, user):
     ))
     return {
         'review': {'allowed': can_review},
+        'cancel': {'allowed': bool((farmer or owner or admin) and (booking.status in {'Pending', 'Approved'} or (booking.status == 'Awaiting Dispatch' and not booking.operator_assignments.filter(status__in=ACCEPTED_STATES, owner_handover_confirmed_at__isnull=False).exists())))},
         'pay': {'allowed': bool((farmer or admin) and not pay_error), 'reason': pay_error or ('' if farmer or admin else 'Only the booking Farmer can pay.')},
         'travel_to_pickup': {'allowed': bool((operator or admin) and not travel_error), 'reason': travel_error},
         'dispatch_equipment': {'allowed': bool((owner or admin) and not booking.requires_operator and not travel_error), 'reason': travel_error},

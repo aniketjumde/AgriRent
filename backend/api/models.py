@@ -160,6 +160,8 @@ class Booking(models.Model):
     owner_approval_deadline = models.DateTimeField(blank=True, null=True)
     prepayment_expired = models.BooleanField(default=False)
     service_verified_at = models.DateTimeField(blank=True, null=True)
+    operator_waiting_notified_at = models.DateTimeField(blank=True, null=True)
+    operator_last_attempt_at = models.DateTimeField(blank=True, null=True, db_index=True)
     micro_rental_shared = models.BooleanField(default=False)
     insurance_opt_in = models.BooleanField(default=False)
     insurance_claim_status = models.CharField(max_length=30, default='N/A') # N/A, Submitted, Under Review, Paid, Denied

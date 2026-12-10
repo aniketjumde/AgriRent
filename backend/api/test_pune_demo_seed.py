@@ -1,0 +1,119 @@
+import hashlib
+import hmac
+from datetime import timedelta
+from pathlib import Path
+from unittest.mock import Mock, patch
+from django.conf import settings
+from django.core.management import call_command, CommandError
+from django.test import TestCase, override_settings
+from django.utils import timezone
+from rest_framework.test import APIClient
+from api.demo_seed import create_demo_data, PASSWORD
+from api.models import Booking, Equipment, OperatorProfile, OperatorJobAssignment, PaymentTransaction, User
+
+
+@override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'],
+                   RAZORPAY_KEY_ID='rzp_test_demo_unit', RAZORPAY_KEY_SECRET='demo_unit_secret')
+class PuneDemoSeedTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        create_demo_data()
+
+    def setUp(self):
+        self.client = APIClient()
+        self.farmer = User.objects.get(username='demo_farmer_01')
+        self.equipment = Equipment.objects.order_by('id').first()
+        self.operator = OperatorProfile.objects.get(user__username='demo_operator_01')
+        self.start = timezone.now() + timedelta(days=2)
+
+    def test_counts_relationships_credentials_and_image_assets(self):
+        self.assertEqual(User.objects.filter(role='Farmer').count(), 20)
+        self.assertEqual(User.objects.filter(role='Owner').count(), 15)
+        self.assertEqual(OperatorProfile.objects.filter(verification_status='Verified').count(), 30)
+        self.assertEqual(Equipment.objects.count(), 60)
+        self.assertFalse(Booking.objects.exists())
+        self.assertFalse(PaymentTransaction.objects.exists())
+        self.assertFalse(OperatorProfile.objects.exclude(is_online=False, is_available=False,
+            current_latitude=None, current_longitude=None).exists())
+        self.assertTrue(all(e.owner.role == 'Owner' and e.is_available for e in Equipment.objects.select_related('owner')))
+        self.assertTrue(all(18 <= float(e.location_latitude) <= 20 and 73 <= float(e.location_longitude) <= 75 for e in Equipment.objects.all()))
+        for url in set(Equipment.objects.values_list('image_url', flat=True)):
+            if url.startswith('/images/'):
+                path = settings.BASE_DIR.parent / 'frontend' / 'public' / url.lstrip('/')
+                self.assertTrue(path.exists(), path)
+                self.assertEqual(path.read_bytes()[:2], b'\xff\xd8')
+            else:
+                self.assertTrue(url.startswith('https://upload.wikimedia.org/'))
+        login = self.client.post('/api/auth/login/', {'username':self.farmer.username, 'password':PASSWORD}, format='json')
+        self.assertEqual(login.status_code, 200, login.data)
+
+    def test_command_refuses_in_memory_or_unconfirmed_database(self):
+        with self.assertRaises(CommandError):
+            call_command('reset_seed_pune_demo', confirm_reset_demo=True)
+        self.assertEqual(Equipment.objects.count(), 60)
+
+    def test_seeded_catalog_to_signed_mock_payment_and_operator_completion(self):
+        self.client.force_authenticate(self.farmer)
+        nearby = self.client.get('/api/equipment/nearby/', {'lat':18.5204, 'lng':73.8567, 'radius':10})
+        self.assertEqual(nearby.status_code, 200, nearby.data)
+        self.assertIn(self.equipment.id, [item['id'] for item in nearby.data['results']])
+        quote = self.client.post('/api/pricing/quote/', {'equipment_id': self.equipment.id,
+            'start_date':self.start.isoformat(), 'end_date':(self.start+timedelta(hours=4)).isoformat(),
+            'rental_type':'hourly', 'duration':4, 'farmer_lat':18.5204, 'farmer_lng':73.8567,
+            'farm_address':'Fictional demo farm', 'requires_operator':True, 'delivery_option':'Pickup'}, format='json')
+        self.assertEqual(quote.status_code, 200, quote.data)
+        self.assertTrue(quote.data['is_available'])
+        res = self.client.post('/api/bookings/', {'equipment':self.equipment.id, 'quote_id':quote.data['quote_id']}, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        booking = Booking.objects.get(pk=res.data['id'])
+        self.assertTrue(booking.payment_before_approval)
+        self.client.force_authenticate(self.equipment.owner)
+        denied = self.client.patch(f'/api/bookings/{booking.id}/status/', {'status':'Approved'}, format='json')
+        self.assertEqual(denied.status_code, 400)
+        self.client.force_authenticate(self.farmer)
+        gateway = Mock()
+        gateway.order.create.side_effect = lambda data: {'id':'order_demo_seed', 'amount':data['amount'], 'currency':'INR'}
+        gateway.payment.fetch.return_value = {'id':'pay_demo_seed', 'order_id':'order_demo_seed',
+            'amount':int(booking.total_cost*100), 'currency':'INR', 'status':'captured'}
+        signature = hmac.new(b'demo_unit_secret', b'order_demo_seed|pay_demo_seed', hashlib.sha256).hexdigest()
+        with patch('api.payment_views.get_razorpay_client', return_value=gateway):
+            order = self.client.post('/api/payments/razorpay/order/', {'booking_id':booking.id}, format='json')
+            self.assertEqual(order.status_code, 200, order.data)
+            paid = self.client.post('/api/payments/razorpay/verify/', {'booking_id':booking.id,
+                'razorpay_order_id':'order_demo_seed', 'razorpay_payment_id':'pay_demo_seed',
+                'razorpay_signature':signature}, format='json')
+            self.assertEqual(paid.status_code, 200, paid.data)
+        # Operator must provide actual coordinates through the normal availability API.
+        self.client.force_authenticate(self.operator.user)
+        online = self.client.post('/api/operator/availability/', {'is_online':True, 'is_available':True,
+            'current_latitude':18.5204, 'current_longitude':73.8567}, format='json')
+        self.assertEqual(online.status_code, 200, online.data)
+        self.client.force_authenticate(self.equipment.owner)
+        approved = self.client.patch(f'/api/bookings/{booking.id}/status/', {'status':'Approved'}, format='json')
+        self.assertEqual(approved.status_code, 200, approved.data)
+        assignment = OperatorJobAssignment.objects.get(booking=booking, status='REQUESTED')
+        self.assertEqual(assignment.operator_id, self.operator.id)
+        self.client.force_authenticate(self.operator.user)
+        accepted = self.client.post(f'/api/operator/jobs/{assignment.id}/accept/')
+        self.assertEqual(accepted.status_code, 200, accepted.data)
+        for state in ('TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP'):
+            result = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status':state}, format='json')
+            self.assertEqual(result.status_code, 200, result.data)
+        self.client.force_authenticate(self.equipment.owner)
+        self.assertEqual(self.client.post(f'/api/operator/jobs/{assignment.id}/confirm-handover/').status_code, 200)
+        self.client.force_authenticate(self.operator.user)
+        for state in ('MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM'):
+            result = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status':state}, format='json')
+            self.assertEqual(result.status_code, 200, result.data)
+        with patch('django.utils.timezone.now', return_value=self.start+timedelta(minutes=2)):
+            result = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status':'IN_PROGRESS'}, format='json')
+            self.assertEqual(result.status_code, 200, result.data)
+        with patch('django.utils.timezone.now', return_value=self.start+timedelta(hours=1)):
+            result = self.client.post(f'/api/operator/jobs/{assignment.id}/status/', {'status':'COMPLETED'}, format='json')
+            self.assertEqual(result.status_code, 200, result.data)
+        self.client.force_authenticate(self.farmer)
+        self.assertEqual(self.client.post(f'/api/bookings/{booking.id}/verify-service/').status_code, 200)
+        self.client.force_authenticate(self.equipment.owner)
+        closed = self.client.post(f'/api/bookings/{booking.id}/confirm-return/')
+        self.assertEqual(closed.status_code, 200, closed.data)
+        self.assertEqual(closed.data['status'], 'Closed')

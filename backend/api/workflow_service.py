@@ -1,4 +1,5 @@
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError, PermissionDenied
 
@@ -56,7 +57,12 @@ def _actor_is_operator(booking, actor_user):
 def _release_operator_availability(profile):
     # is_available is the operator's preference; schedule conflicts are checked
     # against dated active assignments so non-overlapping work remains eligible.
-    if profile.job_assignments.filter(status__in=ACTIVE_ASSIGNMENT_STATUSES).exclude(booking__status__in=TERMINAL_BOOKING_STATUSES).exists():
+    now = timezone.now()
+    physical = ('TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP', 'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS')
+    active = profile.job_assignments.filter(
+        Q(status__in=physical) | Q(status='ACCEPTED', booking__start_date__lte=now, booking__end_date__gt=now)
+    ).exclude(booking__status__in=TERMINAL_BOOKING_STATUSES).exists()
+    if active:
         profile.current_work_status = 'On Job'
     else:
         profile.current_work_status = 'Available' if profile.is_online and profile.is_available else 'Offline'

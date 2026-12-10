@@ -3,7 +3,7 @@ from datetime import datetime
 from django.utils import timezone
 from django.db.models import Q
 from api.models import Equipment, Booking, OperatorProfile, OperatorJobAssignment
-from .job_matcher import haversine_distance
+from .job_matcher import haversine_distance, rank_matching_operators_for_booking
 from api.reservation_rules import conflicting_reservations
 
 # Agricultural task suitability matrix (Category -> supported tasks & score multiplier)
@@ -134,30 +134,6 @@ def find_and_rank_equipment_and_operators(
             'suitability_factor': suitability_factor
         })
 
-    # 2. Retrieve eligible operators
-    operator_candidates = []
-    if requires_operator:
-        ops = OperatorProfile.objects.select_related('user').filter(
-            verification_status='Verified',
-            is_available=True,
-            is_online=True,
-            current_latitude__isnull=False,
-            current_longitude__isnull=False,
-            user__is_active=True,
-            user__role='Operator'
-        )
-        for op in ops:
-            # Check for overlapping busy jobs
-            busy = OperatorJobAssignment.objects.filter(
-                operator=op,
-                status__in=['REQUESTED', 'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP',
-                            'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS']
-            ).filter(
-                Q(booking__start_date__lt=end_dt, booking__end_date__gt=start_dt)
-            ).exists()
-            if not busy:
-                operator_candidates.append(op)
-
     # 3. Calculate Explainable Multidimensional Match Scores
     recommendations = []
 
@@ -190,61 +166,26 @@ def find_and_rank_equipment_and_operators(
         score_operator = 0.0
 
         if requires_operator:
-            best_op = None
-            best_op_score = -1.0
-            best_op_dist = 9999.0
-
-            for op in operator_candidates:
-                # Does operator support this machine category?
-                supported = op.supported_machinery or []
-                mach_match = equip.category in supported
-                if not mach_match:
-                    continue
-                
-                # Distance from operator to equipment pickup point
-                op_dist = haversine_distance(
-                    float(op.current_latitude), float(op.current_longitude),
-                    float(equip.location_latitude), float(equip.location_longitude)
-                )
-                machine_to_farm_km = haversine_distance(
-                    float(equip.location_latitude), float(equip.location_longitude),
-                    farmer_lat, farmer_lng,
-                )
-
-                if op_dist > op.service_radius_km or machine_to_farm_km > op.service_radius_km:
-                    continue
-
-                op_pts = (10.0 if mach_match else 4.0)
-                op_pts += max(0.0, 5.0 - (op_dist * 0.15) - (machine_to_farm_km * 0.05))
-                op_pts += min(5.0, (op.experience_years * 0.8))
-
-                if op_pts > best_op_score:
-                    best_op_score = op_pts
-                    best_op = op
-                    best_op_dist = op_dist
-
-            if best_op:
-                score_operator = round(min(w['operator_match'], best_op_score), 1)
-                matched_operator_info = {
-                    'operator_id': best_op.id,
-                    'full_name': best_op.full_name or 'Verified Operator',
-                    'experience_years': best_op.experience_years,
-                    'supported_machinery': best_op.supported_machinery,
-                    'reliability_score': best_op.user.reliability_score,
-                    'distance_to_pickup_km': round(best_op_dist, 1),
-                    'distance_to_farm_km': round(machine_to_farm_km, 1),
-                    'suitability_score': score_operator,
-                    'status': 'Eligible and Available'
-                }
-            else:
-                if requires_operator:
-                    continue
-                score_operator = 0.0
-                matched_operator_info = {
-                    'status': 'Incomplete: No verified operator in radius',
-                    'operator_id': None,
-                    'suitability_score': 0.0
-                }
+            # Use the exact dispatch eligibility and pickup-distance ordering.
+            candidate_booking = Booking(equipment=equip, start_date=start_dt, end_date=end_dt,
+                                        farm_latitude=farmer_lat, farm_longitude=farmer_lng)
+            matches = rank_matching_operators_for_booking(candidate_booking, max_results=1)
+            if not matches:
+                continue
+            candidate = matches[0]
+            best_op = candidate['operator']
+            score_operator = round(min(w['operator_match'], w['operator_match'] * candidate['score'] / 100), 1)
+            matched_operator_info = {
+                'operator_id': best_op.id,
+                'full_name': best_op.full_name or best_op.user.username,
+                'experience_years': best_op.experience_years,
+                'supported_machinery': best_op.supported_machinery,
+                'reliability_score': best_op.user.reliability_score,
+                'distance_to_pickup_km': candidate['distance_km'],
+                'distance_to_farm_km': candidate['distance_to_farm_km'],
+                'suitability_score': score_operator,
+                'status': 'Eligible and Available'
+            }
         else:
             # Operator not requested; give full neutral score
             score_operator = w['operator_match']

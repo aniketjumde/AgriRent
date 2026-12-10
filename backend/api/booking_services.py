@@ -248,30 +248,12 @@ def _validate_selected_operator(user, raw_operator_id, quote_payload, equipment,
     ).first()
     if not operator:
         raise BookingWorkflowError('Selected operator is not currently verified and available.', 409)
-    if equipment.category not in (operator.supported_machinery or []):
-        raise BookingWorkflowError('Selected operator is not certified for this equipment category.', 409)
-    from ai.job_matcher import haversine_distance
-    distance = haversine_distance(
-        operator.current_latitude, operator.current_longitude,
-        equipment.location_latitude, equipment.location_longitude,
-    )
-    farm_route = haversine_distance(
-        equipment.location_latitude, equipment.location_longitude,
-        quote_payload['farmer_lat'], quote_payload['farmer_lng'],
-    )
-    if distance > operator.service_radius_km or farm_route > operator.service_radius_km:
-        raise BookingWorkflowError('Selected operator or equipment-to-farm route exceeds the operator service radius.', 409)
-    from .models import OperatorJobAssignment
-    busy = OperatorJobAssignment.objects.filter(
-        operator=operator,
-        status__in=[
-            'REQUESTED', 'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP',
-            'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS',
-        ],
-        booking__start_date__lt=end,
-        booking__end_date__gt=start,
-    ).exists()
-    if busy:
+    from ai.job_matcher import operator_eligible, schedule_conflicts
+    candidate = Booking(equipment=equipment, start_date=start, end_date=end,
+                        farm_latitude=quote_payload['farmer_lat'], farm_longitude=quote_payload['farmer_lng'])
+    if not operator_eligible(operator, candidate):
+        raise BookingWorkflowError('Selected operator is not qualified or outside the permitted service area.', 409)
+    if schedule_conflicts(operator, candidate):
         raise BookingWorkflowError('Selected operator is already reserved for an overlapping job.', 409)
     return operator
 

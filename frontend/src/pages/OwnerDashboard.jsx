@@ -669,6 +669,7 @@ export default function OwnerDashboard() {
                 <div key={b.id} className="p-4 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800/60 rounded-xl flex flex-wrap items-center justify-between gap-4">
                   <div className="space-y-1 text-xs">
                     <h4 className="font-bold text-sm text-slate-800 dark:text-slate-100">{b.equipment_details?.title}</h4>
+                    {b.operator_matching_status && <p className="text-amber-700 font-bold">{b.operator_matching_status}{b.operator_matching_status === 'Awaiting Operator' ? ' — retrying; farmer may cancel and rebook.' : ''}</p>}
                     <p className="text-slate-500 font-medium">Farmer: <strong className="text-slate-700 dark:text-slate-300">{b.farmer_name}</strong></p>
                     <p className="text-slate-400">Requested Dates: {new Date(b.start_date).toLocaleDateString()} to {new Date(b.end_date).toLocaleDateString()} • Option: <strong>{b.delivery_option}</strong></p>
                     <p className="text-slate-450">Booking total: <strong className="text-slate-705 dark:text-emerald-400">₹{b.total_cost}</strong></p>

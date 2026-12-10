@@ -81,3 +81,7 @@ docker compose up --build
 - Frontend: `http://localhost:80`
 - Backend API: `http://localhost:8000/api/`
 - Local PostgreSQL: `localhost:5432` (user: `agrirent_user`, database: `agrirent`)
+
+### Scheduled booking and operator maintenance
+
+After reviewing and applying Django migrations (including 0028), arrange for a trusted external scheduler to run both `python manage.py expire_prepaid_bookings` and `python manage.py process_operator_dispatch` frequently (for example, once per minute). Neither command is automatically scheduled by the application. Monitor exit codes, batch backlogs and payment refund reconciliation; both process bounded batches. Configure the comma-separated `OPERATOR_SEARCH_RADII_KM` (defaults `5,10,20,35`), `OPERATOR_OFFER_MINUTES` (15), and `OPERATOR_REOFFER_COOLDOWN_MINUTES` (60) to suit operational policy. The operator command does not resolve ambiguous completed/closed historical assignment mismatches; use the separate audit command and human review. The expiry command remains necessary for refund processing even where availability reads recognize an expired hold.

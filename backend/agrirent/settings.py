@@ -105,6 +105,11 @@ if AGRIRENT_TEST_MODE:
             'TEST': {'NAME': ':memory:'},
         }
     }
+elif os.environ.get('AGRIRENT_USE_DEMO_DB') == '1':
+    # Explicit, isolated SQLite demo mode: never redirect a configured remote DB.
+    if not DEBUG or DATABASE_URL or DB_NAME or DB_USER or DB_HOST:
+        raise RuntimeError('Demo database mode requires DEBUG and no configured database connection.')
+    DATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': BASE_DIR / 'demo.sqlite3'}}
 elif DATABASE_URL and not is_placeholder_database_url(DATABASE_URL):
     parsed_db = urllib.parse.urlparse(DATABASE_URL)
     query_params = urllib.parse.parse_qs(parsed_db.query)
@@ -272,3 +277,8 @@ BOOKING_APPROVAL_TIMEOUT_HOURS = int(os.environ.get('BOOKING_APPROVAL_TIMEOUT_HO
 
 # Minimum turnaround between machinery bookings, including transportation.
 EQUIPMENT_TRANSPORT_BUFFER_MINUTES = int(os.environ.get('EQUIPMENT_TRANSPORT_BUFFER_MINUTES', '30'))
+
+# Operator offer search and cooldown; distances are kilometres.
+OPERATOR_SEARCH_RADII_KM = tuple(float(x) for x in os.environ.get('OPERATOR_SEARCH_RADII_KM', '5,10,20,35').split(','))
+OPERATOR_OFFER_MINUTES = int(os.environ.get('OPERATOR_OFFER_MINUTES', '15'))
+OPERATOR_REOFFER_COOLDOWN_MINUTES = int(os.environ.get('OPERATOR_REOFFER_COOLDOWN_MINUTES', '60'))
