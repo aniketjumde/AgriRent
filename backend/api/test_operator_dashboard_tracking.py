@@ -3,7 +3,7 @@ from datetime import timedelta
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
-from api.models import User, Equipment, Booking, OperatorProfile, OperatorJobAssignment
+from api.models import User, Equipment, Booking, OperatorProfile, OperatorJobAssignment, PaymentTransaction
 
 
 class OperatorDashboardTrackingTests(TestCase):
@@ -34,14 +34,50 @@ class OperatorDashboardTrackingTests(TestCase):
         cancelled = self.job('CANCELLED', now + timedelta(days=5))
         self.client.force_authenticate(self.operator)
         data = self.client.get('/api/operator/dashboard/').data
-        self.assertEqual([j['id'] for j in data['upcoming_jobs']], [scheduled.id])
-        self.assertEqual({j['id'] for j in data['ongoing_jobs']}, {due.id, ongoing.id})
+        self.assertEqual([j['id'] for j in data['upcoming_jobs']], [due.id, scheduled.id])
+        self.assertEqual({j['id'] for j in data['ongoing_jobs']}, {ongoing.id})
         self.assertEqual(len(data['completed_jobs']), len(completed))
         self.assertEqual([j['id'] for j in data['cancelled_jobs']], [cancelled.id])
         self.assertEqual(data['summary']['active_jobs_count'], len(data['active_jobs']))
-        self.assertEqual(data['summary']['upcoming_jobs_count'], 1)
+        self.assertEqual(data['summary']['upcoming_jobs_count'], 2)
         self.assertEqual(data['summary']['total_jobs_completed'], 17)
-        self.assertEqual(data['upcoming_jobs'][0]['booking_id'], scheduled.booking_id)
+        self.assertEqual(data['upcoming_jobs'][1]['booking_id'], scheduled.booking_id)
+
+    def test_due_unstarted_job_is_scheduled_and_available_until_travel(self):
+        job = self.job('ACCEPTED', timezone.now() - timedelta(minutes=10))
+        self.client.force_authenticate(self.operator)
+        data = self.client.get('/api/operator/dashboard/').data
+        self.assertEqual([j['id'] for j in data['upcoming_jobs']], [job.id])
+        self.assertEqual(data['active_jobs'], [])
+        self.assertEqual(data['profile']['current_work_status'], 'Available')
+        self.assertEqual(data['summary']['active_jobs_count'], 0)
+
+    def test_dispatch_requires_verified_full_capture_for_legacy_booking_too(self):
+        job = self.job('ACCEPTED', timezone.now() + timedelta(hours=1))
+        self.assertFalse(job.booking.requires_return_confirmation)
+        self.client.force_authenticate(self.operator)
+        for amount, payment_id, error in [(None, None, None), (500, 'test_partial', None),
+                                           (1000, None, None), (1000, 'test_duplicate', 'DUPLICATE_CAPTURE')]:
+            if amount is not None:
+                PaymentTransaction.objects.create(booking=job.booking, farmer=self.farmer, amount=amount,
+                    razorpay_order_id='test_order', razorpay_payment_id=payment_id, status='Captured', error_code=error)
+            data = self.client.get('/api/operator/dashboard/').data
+            action = data['upcoming_jobs'][0]['actions']['operator_next']
+            self.assertEqual(action['status'], 'TRAVELLING_TO_PICKUP')
+            self.assertFalse(action['allowed'])
+            self.assertIn('verified full payment', action['reason'])
+            result = self.client.patch(f'/api/operator/jobs/{job.id}/status/', {'status': 'TRAVELLING_TO_PICKUP'}, format='json')
+            self.assertEqual(result.status_code, 409)
+        PaymentTransaction.objects.create(booking=job.booking, farmer=self.farmer, amount=job.booking.total_cost,
+            razorpay_order_id='test_full_order', razorpay_payment_id='test_full_payment', status='Captured')
+        action = self.client.get('/api/operator/dashboard/').data['upcoming_jobs'][0]['actions']['operator_next']
+        self.assertTrue(action['allowed'], action)
+        response = self.client.patch(f'/api/operator/jobs/{job.id}/status/', {'status': 'TRAVELLING_TO_PICKUP'}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        data = self.client.get('/api/operator/dashboard/').data
+        self.assertEqual(data['upcoming_jobs'], [])
+        self.assertEqual([j['id'] for j in data['active_jobs']], [job.id])
+        self.assertEqual(data['profile']['current_work_status'], 'On Job')
 
     def test_tracking_permissions_location_and_missing_destination(self):
         job = self.job('ACCEPTED', timezone.now() + timedelta(days=2), current_operator_lat=None, current_operator_lng=None)

@@ -64,15 +64,12 @@ PHYSICAL_ASSIGNMENT_STATUSES = (
 
 def operator_work_status(profile):
     """Derive presence from live work; future offers are not physical work."""
-    now = timezone.now()
     returning = Q(booking__status='Completed', status__in=('WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'))
     jobs = profile.job_assignments.filter(
         ~Q(booking__status__in=TERMINAL_BOOKING_STATUSES) | returning,
         booking__equipment_returned_at__isnull=True,
     )
-    busy = jobs.filter(Q(status__in=PHYSICAL_ASSIGNMENT_STATUSES) |
-                       Q(status='ACCEPTED', booking__status__in=('Approved', 'Awaiting Dispatch'),
-                         booking__start_date__lte=now, booking__end_date__gt=now)).exists()
+    busy = jobs.filter(status__in=PHYSICAL_ASSIGNMENT_STATUSES).exists()
     return 'On Job' if busy else ('Available' if profile.is_online and profile.is_available else 'Offline')
 
 

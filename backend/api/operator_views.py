@@ -508,8 +508,10 @@ def operator_dashboard_jobs_view(request):
     nonterminal_jobs = all_jobs.filter(~Q(booking__status__in=TERMINAL_BOOKING_STATUSES) | returning).exclude(review_condition)
     new_requests = nonterminal_jobs.filter(status='REQUESTED', booking__end_date__gt=now)
     active_in_progress = nonterminal_jobs.filter(status__in=PHYSICAL_ASSIGNMENT_STATUSES + ('ACCEPTED',))
-    upcoming_jobs = active_in_progress.filter(status='ACCEPTED', booking__start_date__gt=now).order_by('booking__start_date', 'id')
-    ongoing_jobs = active_in_progress.exclude(pk__in=upcoming_jobs.values('pk')).order_by(
+    # Accepted but unstarted jobs are reserved, not physical work, even if the
+    # scheduled start has passed. Travel is the point at which work becomes active.
+    upcoming_jobs = active_in_progress.filter(status='ACCEPTED').order_by('booking__start_date', 'id')
+    ongoing_jobs = active_in_progress.exclude(status='ACCEPTED').order_by(
         Case(When(status__in=PHYSICAL_ASSIGNMENT_STATUSES, then=0), default=1, output_field=IntegerField()),
         'booking__start_date', 'id')
     cancelled_jobs = all_jobs.filter(status='CANCELLED')
@@ -803,6 +805,11 @@ def operator_next_action(assignment, user):
                 status__in=PHYSICAL_ASSIGNMENT_STATUSES, booking__equipment_returned_at__isnull=True,
             ).exclude(pk=assignment.pk).exists():
                 reason = 'Complete your current job and return the machinery before starting another.'
+            elif not verified_capture(booking) or not booking.payment_transactions.filter(
+                status='Captured', purpose='FULL', amount=booking.total_cost,
+                razorpay_payment_id__isnull=False,
+            ).exclude(razorpay_payment_id='').exclude(error_code__in=['DUPLICATE_CAPTURE', 'CAPTURE_AFTER_BOOKING_CLOSED']).exists():
+                reason = 'A verified full payment is required before travel or dispatch.'
             else:
                 reason = travel_reason(booking)
         elif target == 'MACHINE_COLLECTED':
