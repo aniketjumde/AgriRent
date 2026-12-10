@@ -3,6 +3,11 @@ from decimal import Decimal
 from .models import User, Equipment, OperatorProfile
 
 PASSWORD = 'PuneDemo!2026'
+DEMO_ACCOUNT_ROLES = (
+    ('Farmer', 'demo_farmer_', 20),
+    ('Owner', 'demo_owner_', 15),
+    ('Operator', 'demo_operator_', 30),
+)
 # Town-centre coordinates for fictional demo inventory, not live operator GPS.
 LOCATIONS = [
  ('Pune',18.5204,73.8567), ('Hinjawadi',18.5912,73.7389), ('Wakad',18.5975,73.7637),
@@ -26,7 +31,8 @@ MACHINES = [
 
 def create_demo_person(role, number):
     """Create one fictional seed identity and its operator profile, if needed."""
-    username = f'demo_{role.lower()}_{number:02d}'
+    prefix = next(prefix for item_role, prefix, _ in DEMO_ACCOUNT_ROLES if item_role == role)
+    username = f'{prefix}{number:02d}'
     user = User.objects.create_user(username=username, email=f'{username}@example.test', password=PASSWORD,
         first_name='Demo', last_name=f'{role} {number:02d}', role=role, is_verified=True, is_email_verified=True,
         aadhaar_kyc_status='Not Started', aadhaar_number_masked='', phone_number='')
@@ -48,7 +54,7 @@ def create_demo_person(role, number):
 
 def create_demo_data():
     people = {}
-    for role, count in [('Farmer', 20), ('Owner', 15), ('Operator', 30)]:
+    for role, _prefix, count in DEMO_ACCOUNT_ROLES:
         people[role] = [create_demo_person(role, i) for i in range(1, count + 1)]
     for i in range(60):
         town, lat, lng = LOCATIONS[i % len(LOCATIONS)]

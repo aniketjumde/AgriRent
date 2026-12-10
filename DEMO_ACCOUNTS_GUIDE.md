@@ -8,7 +8,7 @@ Use the fictional credentials below only on a private, isolated development demo
 | Equipment Owner | `demo_owner_01@example.test` | `PuneDemo!2026` |
 | Operator | `demo_operator_01@example.test` | `PuneDemo!2026` |
 
-The optional destructive reset command creates `demo_admin` only if no active superuser exists; the non-destructive startup does not create an admin. Preserved administrators keep their existing passwords; if the seeded admin is absent or has changed credentials, use the preserved administrator account through the normal login form. Admin is not included in the 15 quick-autofill accounts. The separate demo-access API checks whether its limited set of accounts exists and authenticates; the login-page autofill does not use that API or verify availability. Other seeded accounts are farmers `demo_farmer_01`–`20`, owners `demo_owner_01`–`15`, and operators `demo_operator_01`–`30`, all with the fictional password above.
+The optional destructive reset command creates `demo_admin` only if no active superuser exists; the non-destructive startup does not create an admin. Preserved administrators keep their existing passwords; if the seeded admin is absent or has changed credentials, use the preserved administrator account through the normal login form. Admin is not included in the 15 quick-autofill accounts. The demo-access API verifies all 15 listed identities against the isolated database before enabling their login-page autofill buttons. Other seeded accounts are farmers `demo_farmer_01`–`20`, owners `demo_owner_01`–`15`, and operators `demo_operator_01`–`30`, all with the fictional password above.
 
 ## Windows quick start
 
