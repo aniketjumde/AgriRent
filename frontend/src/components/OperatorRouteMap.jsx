@@ -65,8 +65,10 @@ export default function OperatorRouteMap({
 
     return () => {
       if (mapRef.current) {
+        mapRef.current.stop();
         mapRef.current.remove();
         mapRef.current = null;
+        layersRef.current = [];
       }
     };
   }, []);
@@ -172,9 +174,9 @@ export default function OperatorRouteMap({
     // Fit map bounds to view all active points
     if (boundsPoints.length > 1) {
       const bounds = L.latLngBounds(boundsPoints);
-      map.fitBounds(bounds, { padding: [50, 50] });
+      map.fitBounds(bounds, { padding: [50, 50], animate: false });
     } else if (boundsPoints.length === 1) {
-      map.setView(boundsPoints[0], 13);
+      map.setView(boundsPoints[0], 13, { animate: false });
     }
   }, [operatorLocation, pickupLocation, destinationLocation, status, isOnline]);
 

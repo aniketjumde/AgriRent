@@ -1,14 +1,14 @@
-"""Audit legacy terminal-booking / active-assignment mismatches safely."""
+"""Audit stale and terminal-booking assignment mismatches safely."""
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from api.models import Booking, JobStatusHistory, OperatorJobAssignment, OperatorProfile
-from api.workflow_service import ACTIVE_ASSIGNMENT_STATUSES, TERMINAL_BOOKING_STATUSES
+from api.workflow_service import ACTIVE_ASSIGNMENT_STATUSES, TERMINAL_BOOKING_STATUSES, _release_operator_availability
 
 
 class Command(BaseCommand):
-    help = 'Audit terminal bookings with active operator assignments; dry run by default.'
+    help = 'Audit stale or terminal-booking active assignments; dry run by default.'
 
     def add_arguments(self, parser):
         parser.add_argument('--database', default='default')
@@ -16,7 +16,7 @@ class Command(BaseCommand):
         modes.add_argument('--resolve-completed-as-cancelled', type=int, metavar='ASSIGNMENT_ID', help='After manual review, close one ambiguous Completed/Closed booking assignment without claiming operator completion.')
         parser.add_argument('--reason', default='', help='Required explanation of the review evidence for an explicit resolution.')
         modes.add_argument('--apply-cancelled', action='store_true',
-                            help='Cancel active assignments only for Cancelled/Rejected bookings. Completed/Closed require manual review.')
+                            help='Cancel unstarted active assignments on Cancelled/Rejected bookings; physical or ambiguous work requires manual review.')
 
     def handle(self, *args, **options):
         db = options['database']
@@ -26,22 +26,34 @@ class Command(BaseCommand):
         if reviewed_id is not None and not reason:
             raise CommandError('--reason is required for an explicitly reviewed assignment.')
         resolved = False
+        returning_states = {'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'}
+        terminal = Q(booking__status__in=TERMINAL_BOOKING_STATUSES) & ~Q(booking__status='Completed', status__in=returning_states)
+        stale = Q(status__in=['REQUESTED', 'ACCEPTED'], booking__end_date__lte=timezone.now())
+        returned = Q(booking__equipment_returned_at__isnull=False)
         pairs = list(OperatorJobAssignment.objects.using(db).filter(
-            booking__status__in=TERMINAL_BOOKING_STATUSES, status__in=ACTIVE_ASSIGNMENT_STATUSES,
-        ).exclude(booking__status='Completed', status__in=['WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN']).order_by('booking_id', 'pk').values_list('booking_id', 'pk'))
+            terminal | stale | returned, status__in=ACTIVE_ASSIGNMENT_STATUSES,
+        ).order_by('booking_id', 'pk').values_list('booking_id', 'pk'))
         changed = 0
         for booking_id, assignment_id in pairs:
             with transaction.atomic(using=db):
                 booking = Booking.objects.using(db).select_for_update().get(pk=booking_id)
                 assignment = OperatorJobAssignment.objects.using(db).select_for_update().get(pk=assignment_id)
-                if booking.status not in TERMINAL_BOOKING_STATUSES or assignment.status not in ACTIVE_ASSIGNMENT_STATUSES:
+                if assignment.status not in ACTIVE_ASSIGNMENT_STATUSES:
                     continue
-                if booking.status == 'Completed' and assignment.status in {'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'}:
+                active_return = booking.status == 'Completed' and assignment.status in returning_states
+                terminal_mismatch = booking.status in TERMINAL_BOOKING_STATUSES and not active_return
+                stale_unstarted = assignment.status in {'REQUESTED', 'ACCEPTED'} and booking.end_date <= timezone.now()
+                returned_mismatch = bool(booking.equipment_returned_at)
+                if not (terminal_mismatch or stale_unstarted or returned_mismatch):
                     continue
-                explicit_resolution = reviewed_id == assignment.pk and booking.status in {'Completed', 'Closed'}
-                action = 'reviewed-cancel' if explicit_resolution else ('manual-review' if booking.status in {'Completed', 'Closed'} else ('cancel' if apply else 'would-cancel'))
+                explicit_resolution = reviewed_id == assignment.pk and booking.status in {'Completed', 'Closed'} and not active_return
+                safe_cancel = (booking.status in {'Cancelled', 'Rejected'}
+                               and assignment.status in {'REQUESTED', 'ACCEPTED'}
+                               and not assignment.owner_handover_confirmed_at
+                               and not assignment.machine_collected_at)
+                action = 'reviewed-cancel' if explicit_resolution else (('cancel' if apply else 'would-cancel') if safe_cancel else 'manual-review')
                 self.stdout.write(f'booking={booking.pk} booking_status={booking.status} assignment={assignment.pk} assignment_status={assignment.status} action={action}')
-                if (apply and booking.status in {'Cancelled', 'Rejected'}) or explicit_resolution:
+                if (apply and safe_cancel) or explicit_resolution:
                     old = assignment.status
                     now = timezone.now()
                     note = f'Legacy reconciliation: booking was already {booking.status}; active assignment closed without inferring work completion.'
@@ -54,10 +66,8 @@ class Command(BaseCommand):
                     assignment.save(using=db, update_fields=['status', 'cancelled_at', 'status_notes'])
                     JobStatusHistory.objects.using(db).create(assignment=assignment, from_status=old, to_status='CANCELLED', note=note)
                     profile = OperatorProfile.objects.using(db).select_for_update().get(pk=assignment.operator_id)
-                    active = OperatorJobAssignment.objects.using(db).filter(operator=profile, status__in=ACTIVE_ASSIGNMENT_STATUSES).filter(~Q(booking__status__in=TERMINAL_BOOKING_STATUSES) | Q(booking__status='Completed', status__in=['WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN'])).exists()
-                    profile.current_work_status = 'On Job' if active else ('Available' if profile.is_online and profile.is_available else 'Offline')
-                    profile.save(using=db, update_fields=['current_work_status', 'updated_at'])
+                    _release_operator_availability(profile)
                     changed += 1
         if reviewed_id is not None and not resolved:
             raise CommandError('Requested assignment is not an active mismatch on a Completed/Closed booking; no explicit resolution was made.')
-        self.stdout.write(f'Candidates={len(pairs)} changed={changed}; unresolved Completed/Closed mismatches require manual review. Mode={"apply-cancelled" if apply else "dry-run"}.')
+        self.stdout.write(f'Candidates={len(pairs)} changed={changed}; other mismatches require manual review. Mode={"apply-cancelled" if apply else "dry-run"}.')
