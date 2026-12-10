@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { Component, useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import BookingTimeline from '../components/BookingTimeline';
 import OperatorActiveJob from '../components/OperatorActiveJob';
@@ -7,6 +7,27 @@ import {
   User, CheckCircle2, Bell, Settings, LayoutDashboard, History, Activity,
   Search, TrendingUp, Star
 } from 'lucide-react';
+
+class ActiveJobErrorBoundary extends Component {
+  state = { hasError: false };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <section className="space-y-4 rounded-2xl border border-amber-200 bg-amber-50 p-6 text-slate-800" role="alert">
+          <h2 className="text-xl font-bold">Active Job &amp; Live Tracking could not be displayed</h2>
+          <p className="text-sm">The tracking view encountered a display error. Your job data has not been changed. Retry the view or refresh the page.</p>
+          <button className="rounded-lg bg-emerald-700 px-4 py-2 font-semibold text-white" onClick={() => this.setState({ hasError: false })}>Retry</button>
+        </section>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const STATUS_LABELS = {
   REQUESTED: { label: 'New Job Offer', color: 'bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 border-amber-300' },
@@ -390,7 +411,7 @@ export default function OperatorDashboard() {
         {/* RIGHT CONTENT PANEL */}
         <div className="lg:col-span-9 space-y-8">
           
-          {activeSection === 'active-job' && <OperatorActiveJob onChanged={loadDashboardData} />}
+          {activeSection === 'active-job' && <ActiveJobErrorBoundary><OperatorActiveJob onChanged={loadDashboardData} /></ActiveJobErrorBoundary>}
 
           {/* SECTION 1: DASHBOARD OVERVIEW */}
           {activeSection === 'dashboard' && (

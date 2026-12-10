@@ -1,5 +1,6 @@
-import React, { useEffect, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 
 const getValidCoordinates = (location) => {
   if (!location || location.latitude === null || location.latitude === undefined || String(location.latitude).trim() === '' ||
