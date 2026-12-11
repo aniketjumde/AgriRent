@@ -104,13 +104,14 @@ class Command(BaseCommand):
         demo_path = Path(settings.BASE_DIR) / 'demo.sqlite3'
         if demo_path.is_symlink():
             raise CommandError('Refusing Admin setup: backend/demo.sqlite3 must not be a symlink.')
-        if not (
-            getattr(settings, 'AGRIRENT_DEMO_MODE', False)
-            and not getattr(settings, 'AGRIRENT_TEST_MODE', False)
-            and settings.DEBUG
-            and os.environ.get('AGRIRENT_USE_DEMO_DB') == '1'
-        ):
+        if getattr(settings, 'AGRIRENT_TEST_MODE', False):
+            raise CommandError('Refusing Admin setup: Django test mode is active, not local demo mode.')
+        if os.environ.get('AGRIRENT_USE_DEMO_DB') != '1':
             raise CommandError('Refusing Admin setup: explicitly select the local demo database first.')
+        if not getattr(settings, 'AGRIRENT_DEMO_MODE', False):
+            raise CommandError('Refusing Admin setup: Django did not select its isolated demo database.')
+        if not settings.DEBUG:
+            raise CommandError('Refusing Admin setup: DEBUG must be enabled for the isolated local demo.')
         if any(os.environ.get(name, '').strip() for name in DATABASE_ENV_VARS):
             raise CommandError('Refusing Admin setup: configured database connection variables are present.')
         if connection.vendor != 'sqlite':

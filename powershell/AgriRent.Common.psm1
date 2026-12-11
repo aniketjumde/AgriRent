@@ -110,7 +110,11 @@ function Get-AgriRentDemoEnvironmentOverrides {
             $values[$name] = ''
         }
     }
+    # Override inherited test-mode/settings selection so every setup and service
+    # subprocess uses the same isolated demo configuration.
+    $values['AGRIRENT_TEST_MODE'] = '0'
     $values['AGRIRENT_USE_DEMO_DB'] = '1'
+    $values['DJANGO_SETTINGS_MODULE'] = 'agrirent.settings'
     $values['DEBUG'] = 'True'
     $values['ALLOWED_HOSTS'] = 'localhost,127.0.0.1,[::1]'
     return $values
