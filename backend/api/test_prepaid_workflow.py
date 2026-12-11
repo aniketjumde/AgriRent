@@ -282,7 +282,7 @@ class PrepaidWorkflowTests(TestCase):
         gateway.payment.refund.assert_called_once()
         self.assertEqual(Booking.objects.get(pk=booking.id).status, 'Rejected')
 
-    def test_no_operator_then_cancel_refunds(self):
+    def test_offline_operator_is_dispatched_then_cancel_refunds(self):
         self.profile.is_online = False
         self.profile.save(update_fields=['is_online'])
         booking = self.reserve()
@@ -290,12 +290,16 @@ class PrepaidWorkflowTests(TestCase):
         gateway.payment.refund.return_value = {'id': 'rfnd_unavailable', 'amount': int(booking.total_cost*100), 'status': 'processed'}
         self.client.force_authenticate(self.owner)
         approved = self.client.patch(f'/api/bookings/{booking.id}/status/', {'status':'Approved'}, format='json')
-        self.assertEqual(approved.data['operator_dispatch_status'], 'NO_ELIGIBLE_OPERATOR')
+        self.assertEqual(approved.data['operator_dispatch_status'], 'REQUESTED')
+        assignment = OperatorJobAssignment.objects.get(booking=booking, status='REQUESTED')
+        self.assertEqual(assignment.operator_id, self.profile.id)
         self.client.force_authenticate(self.farmer)
         with patch('api.payment_views.get_razorpay_client', return_value=gateway):
             cancelled = self.client.patch(f'/api/bookings/{booking.id}/status/', {'status':'Cancelled'}, format='json')
         self.assertEqual(cancelled.status_code, 200, cancelled.data)
         self.assertEqual(cancelled.data['payment_status'], 'Refunded')
+        assignment.refresh_from_db()
+        self.assertEqual(assignment.status, 'CANCELLED')
         gateway.payment.refund.assert_called_once()
 
     def test_paid_after_expiry_is_not_submitted_and_refund_is_scheduled(self):

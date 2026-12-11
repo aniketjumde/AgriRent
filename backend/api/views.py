@@ -14,6 +14,7 @@ import logging
 logger = logging.getLogger(__name__)
 
 from .models import User, Equipment, Booking, Review, Message, Notification, SupportTicket, PricePrediction, Recommendation, PaymentTransaction
+from .machinery_categories import canonical_machinery_category
 from .serializers import (
     UserSerializer, UserProfileSerializer, EquipmentSerializer, BookingSerializer, 
     ReviewSerializer, MessageSerializer, NotificationSerializer, SupportTicketSerializer,
@@ -388,8 +389,9 @@ class EquipmentListCreateView(APIView):
             # Farmers, operators, and public visitors may only discover approved listings.
             listings = listings.filter(approval_status='Approved')
 
-        if category:
-            listings = listings.filter(category=category)
+        if category and category.strip().casefold() != 'all':
+            canonical_category = canonical_machinery_category(category)
+            listings = listings.filter(category=canonical_category) if canonical_category else listings.none()
         if search:
             listings = listings.filter(title__icontains=search)
 
@@ -638,7 +640,7 @@ def update_booking_status_view(request, pk):
         try:
             from .operator_views import dispatch_booking_to_matching_operators
             assignment = dispatch_booking_to_matching_operators(updated_booking)
-            dispatch_result = 'REQUESTED' if assignment else 'NO_ELIGIBLE_OPERATOR'
+            dispatch_result = 'REQUESTED' if assignment else 'SEARCHING_FOR_OPERATOR'
         except Exception:
             logger.exception('Automatic operator dispatch failed for booking %s; scheduled retry required', updated_booking.pk)
             dispatch_result = 'DISPATCH_ERROR'

@@ -260,13 +260,11 @@ def _validate_selected_operator(user, raw_operator_id, quote_payload, equipment,
     operator = OperatorProfile.objects.select_for_update().select_related('user').filter(
         pk=operator_id,
         verification_status='Verified',
-        is_online=True,
-        is_available=True,
         user__is_active=True,
         user__role='Operator',
     ).first()
     if not operator:
-        raise BookingWorkflowError('Selected operator is not currently verified and available.', 409)
+        raise BookingWorkflowError('Selected operator is not verified or the account is inactive.', 409)
     from ai.job_matcher import operator_eligible, schedule_conflicts
     candidate = Booking(equipment=equipment, start_date=start, end_date=end,
                         farm_latitude=quote_payload['farmer_lat'], farm_longitude=quote_payload['farmer_lng'])
