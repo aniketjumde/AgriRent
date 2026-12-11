@@ -555,9 +555,11 @@ throw "Cannot start ${Service}: port $port is occupied or cannot be safely bound
         $environmentOverrides['AGRIRENT_FRONTEND_PORT'] = [string]$port
     }
 
-    $clearFrontendSecrets = @()
+    # The demo Admin password is used only by the one-shot setup command and
+    # must not leak into any managed long-running service.
+    $clearServiceSecrets = @('AGRIRENT_DEMO_ADMIN_PASSWORD')
     if ($Service -eq 'frontend') {
-        $clearFrontendSecrets = @(
+        $clearServiceSecrets += @(
             'DJANGO_SECRET_KEY', 'SECRET_KEY', 'DATABASE_URL', 'DB_PASSWORD',
             'EMAIL_HOST_PASSWORD', 'RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET',
             'RAZORPAY_WEBHOOK_SECRET', 'SUPABASE_SERVICE_ROLE_KEY'
@@ -568,7 +570,7 @@ throw "Cannot start ${Service}: port $port is occupied or cannot be safely bound
     $process = $null
     try {
         $process = Invoke-WithAgriRentEnvironment -EnvironmentOverrides $environmentOverrides `
-            -ClearEnvironmentVariables $clearFrontendSecrets -ScriptBlock {
+            -ClearEnvironmentVariables $clearServiceSecrets -ScriptBlock {
                 $startParameters = @{
                     FilePath = $executable
                     ArgumentList = $argumentLine
@@ -723,6 +725,8 @@ function Get-AgriRentRuntimeConfig {
     if (-not $UseConfiguredDatabase) {
         $backendOverrides = Get-AgriRentDemoEnvironmentOverrides -EnvironmentValues $backendOverrides
     }
+    # This credential is only for the one-shot setup command, not app services.
+    $null = $backendOverrides.Remove('AGRIRENT_DEMO_ADMIN_PASSWORD')
 
     return @{
         Root = $Root
