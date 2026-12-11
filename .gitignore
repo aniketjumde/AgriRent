@@ -22,7 +22,6 @@ venv/
 .env
 .env.*
 !.env.example
-!.env.local.example
 
 # Node.js dependencies
 node_modules/

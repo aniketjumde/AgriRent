@@ -13,7 +13,7 @@ $commonModule = Join-Path $rootDirectory 'powershell\AgriRent.Common.psm1'
 Import-Module -Name $commonModule -Force -ErrorAction Stop
 $script:SensitiveEnvironmentVariables = @(
     'DJANGO_SECRET_KEY', 'SECRET_KEY', 'DATABASE_URL', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_HOST', 'DB_PORT',
-    'EMAIL_HOST', 'EMAIL_PORT', 'EMAIL_USE_TLS', 'EMAIL_HOST_USER', 'EMAIL_HOST_PASSWORD', 'AGRIRENT_DEMO_ADMIN_PASSWORD',
+    'EMAIL_HOST', 'EMAIL_PORT', 'EMAIL_USE_TLS', 'EMAIL_HOST_USER', 'EMAIL_HOST_PASSWORD',
     'RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET',
     'SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_STORAGE_BUCKET'
 )
@@ -345,7 +345,6 @@ try {
     $backendDirectory = Join-Path $rootDirectory 'backend'
     $frontendDirectory = Join-Path $rootDirectory 'frontend'
     $backendEnvironment = Join-Path $backendDirectory '.env'
-    $backendLocalEnvironment = Join-Path $backendDirectory '.env.local'
     $backendTemplate = Join-Path $backendDirectory '.env.example'
     $frontendEnvironment = Join-Path $frontendDirectory '.env'
     $frontendTemplate = Join-Path $frontendDirectory '.env.example'
@@ -439,25 +438,15 @@ try {
     $backendEnvironmentValues = Get-AgriRentDotEnvValues -Files @($backendEnvironment, $rootEnvironment)
     $remoteDatabase = Test-RemoteDatabaseConfiguration -EnvironmentValues $backendEnvironmentValues
     $backendEnvironmentOverrides = Get-AgriRentDotEnvValues -Files @($backendEnvironment, $rootEnvironment)
-    $demoAdminPassword = ''
     if (-not $UseConfiguredDatabase) {
-        $adminPasswordEnvironmentValues = Get-AgriRentDotEnvValues -Files @($backendLocalEnvironment) `
-            -Names @('AGRIRENT_DEMO_ADMIN_PASSWORD')
-        $demoAdminPassword = Get-AgriRentSetting -Name 'AGRIRENT_DEMO_ADMIN_PASSWORD' `
-            -DefaultValue '' -DotEnvValues $adminPasswordEnvironmentValues
-        $adminPasswordEnvironmentValues = $null
         $backendEnvironmentOverrides = Get-AgriRentDemoEnvironmentOverrides -EnvironmentValues $backendEnvironmentOverrides
         $remoteDatabase = $false
         Write-Host 'Using the isolated local Pune demo database; live payment credentials are not used.' -ForegroundColor Cyan
     }
-    else {
-        $null = $backendEnvironmentOverrides.Remove('AGRIRENT_DEMO_ADMIN_PASSWORD')
-    }
 
     Write-Host 'Running Django system checks...' -ForegroundColor Cyan
     Invoke-AgriRentNativeCommand -Executable $venvPython -Arguments @('manage.py', 'check') `
-        -WorkingDirectory $backendDirectory -EnvironmentOverrides $backendEnvironmentOverrides `
-        -ClearEnvironmentVariables @('AGRIRENT_DEMO_ADMIN_PASSWORD') -Purpose 'Django system check'
+        -WorkingDirectory $backendDirectory -EnvironmentOverrides $backendEnvironmentOverrides -Purpose 'Django system check'
 
     if ($remoteDatabase -and -not $AllowRemoteDatabaseMigrations) {
         Write-Warning 'A non-local database is configured. For safety, no migrations were applied. After confirming this is a development/staging database, run .\setup.ps1 -AllowRemoteDatabaseMigrations to opt in.'
@@ -465,31 +454,14 @@ try {
     else {
         Write-Host 'Applying pending Django migrations...' -ForegroundColor Cyan
         Invoke-AgriRentNativeCommand -Executable $venvPython -Arguments @('manage.py', 'migrate', '--noinput') `
-            -WorkingDirectory $backendDirectory -EnvironmentOverrides $backendEnvironmentOverrides `
-            -ClearEnvironmentVariables @('AGRIRENT_DEMO_ADMIN_PASSWORD') -Purpose 'Django migrations'
+            -WorkingDirectory $backendDirectory -EnvironmentOverrides $backendEnvironmentOverrides -Purpose 'Django migrations'
     }
 
     if (-not $UseConfiguredDatabase) {
         Write-Host 'Initializing or verifying Pune demo accounts and catalog...' -ForegroundColor Cyan
         Invoke-AgriRentNativeCommand -Executable $venvPython -Arguments @('manage.py', 'reset_seed_pune_demo', '--ensure-quick-accounts') `
-            -WorkingDirectory $backendDirectory -EnvironmentOverrides $backendEnvironmentOverrides `
-            -ClearEnvironmentVariables @('AGRIRENT_DEMO_ADMIN_PASSWORD') -Purpose 'Pune demo verification'
-
-        # Keep the isolated demo DB selection and sanitized settings for the
-        # Admin command as well; only the one-shot password is added here.
-        $adminEnvironmentOverrides = @{}
-        foreach ($name in $backendEnvironmentOverrides.Keys) {
-            $adminEnvironmentOverrides[$name] = $backendEnvironmentOverrides[$name]
-        }
-        if ($demoAdminPassword) {
-            $adminEnvironmentOverrides['AGRIRENT_DEMO_ADMIN_PASSWORD'] = $demoAdminPassword
-        }
-        Write-Host 'Creating or verifying the local demo Admin account...' -ForegroundColor Cyan
-        Invoke-AgriRentNativeCommand -Executable $venvPython -Arguments @('manage.py', 'create_demo_admin') `
-            -WorkingDirectory $backendDirectory -EnvironmentOverrides $adminEnvironmentOverrides `
-            -ClearEnvironmentVariables @('AGRIRENT_DEMO_ADMIN_PASSWORD') -Purpose 'Local demo Admin setup'
+            -WorkingDirectory $backendDirectory -EnvironmentOverrides $backendEnvironmentOverrides -Purpose 'Pune demo verification'
     }
-    $demoAdminPassword = $null
 
     Write-Host ''
     Write-Host 'AgriRent setup completed.' -ForegroundColor Green
