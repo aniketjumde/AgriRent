@@ -9,7 +9,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection, transaction
 from api.models import User
-from api.demo_seed import create_demo_data, create_demo_person, PASSWORD
+from api.demo_seed import create_demo_data, create_demo_person, refresh_demo_operator_fixtures, PASSWORD
 from django.contrib.auth import authenticate
 from django.db.models import Q
 
@@ -19,7 +19,7 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument('--confirm-reset-demo', action='store_true')
-        parser.add_argument('--ensure-quick-accounts', action='store_true', help='Non-destructively create missing quick accounts in the isolated demo database.')
+        parser.add_argument('--ensure-quick-accounts', action='store_true', help='Verify quick accounts, create missing accounts, and refresh fictional dispatch fixtures in the isolated demo database.')
 
     def handle(self, *args, **options):
         demo_path = settings.BASE_DIR / 'demo.sqlite3'
@@ -96,4 +96,8 @@ class Command(BaseCommand):
                 raise CommandError('Existing demo identities have conflicting details or cannot authenticate; no accounts were changed: ' + ', '.join(problems))
             for role, number in missing:
                 create_demo_person(role, number)
-        self.stdout.write(self.style.SUCCESS(f'Quick demo accounts verified: 15; created {len(missing)} missing accounts.'))
+            refreshed_operator_profiles = refresh_demo_operator_fixtures()
+        self.stdout.write(self.style.SUCCESS(
+            f'Quick demo accounts verified: 15; created {len(missing)} missing accounts; '
+            f'refreshed {refreshed_operator_profiles} fictional operator dispatch profiles.'
+        ))
