@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
+    "test:checkout": "node --test tests/razorpayCheckout.test.js",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -340,6 +340,29 @@ class OperatorModuleTests(TestCase):
         self.assertEqual(req_res.data['assignment']['status'], 'REQUESTED')
         self.assertEqual(req_res.data['assignment']['id'], assignment.id)
 
+    @override_settings(RAZORPAY_KEY_ID="rzp_test_unit_key", RAZORPAY_KEY_SECRET="unit_test_secret")
+    def test_razorpay_order_request_reuses_existing_pending_order(self):
+        booking = self._create_payment_test_booking()
+        self.client.force_authenticate(user=self.farmer)
+        gateway = Mock()
+        gateway.order.create.return_value = {
+            'id': 'order_pending_reuse_123',
+            'amount': int(booking.total_cost * 100),
+            'currency': 'INR',
+        }
+
+        with patch('api.payment_views.get_razorpay_client', return_value=gateway):
+            first = self.client.post('/api/payments/razorpay/order/', {'booking_id': booking.id}, format='json')
+            second = self.client.post('/api/payments/razorpay/order/', {'booking_id': booking.id}, format='json')
+
+        self.assertEqual(first.status_code, status.HTTP_200_OK, first.data)
+        self.assertEqual(second.status_code, status.HTTP_200_OK, second.data)
+        self.assertEqual(first.data['order_id'], second.data['order_id'])
+        self.assertEqual(first.data['key_id'], 'rzp_test_unit_key')
+        self.assertNotIn('unit_test_secret', str(second.data))
+        gateway.order.create.assert_called_once()
+        self.assertEqual(PaymentTransaction.objects.filter(booking=booking, status='Pending').count(), 1)
+
     @override_settings(
         RAZORPAY_KEY_ID="rzp_test_unit_key",
         RAZORPAY_KEY_SECRET="unit_test_secret",
