@@ -90,6 +90,30 @@ class PuneDemoSeedTests(TestCase):
             self.assertEqual(offer.status, 'REQUESTED')
             self.assertEqual(offer.operator_id, matches[0]['operator'].id)
 
+            if category == 'Tractor':
+                requested_operator_ids = []
+                for index, match in enumerate(matches):
+                    self.assertIsNotNone(offer, 'Dispatch stopped before every demo operator received an offer.')
+                    self.assertEqual(offer.status, 'REQUESTED')
+                    self.assertEqual(offer.operator_id, match['operator'].id)
+                    requested_operator_ids.append(offer.operator_id)
+                    self.client.force_authenticate(match['operator'].user)
+                    rejected = self.client.post(
+                        f'/api/operator/jobs/{offer.id}/reject/',
+                        {'reason': 'Pune demo sequential-dispatch coverage'}, format='json',
+                    )
+                    self.assertEqual(rejected.status_code, 200, rejected.data)
+                    offer = booking.operator_assignments.filter(status='REQUESTED').first()
+                    if index < len(matches) - 1:
+                        self.assertIsNotNone(offer, 'Expected the next eligible demo operator to receive the request.')
+                    else:
+                        self.assertIsNone(offer, 'All demo operators were tried; no duplicate request should remain active.')
+
+                self.assertCountEqual(requested_operator_ids, [operator.id for operator in operators])
+                self.assertEqual(booking.operator_assignments.filter(status='REJECTED').count(), len(operators))
+                self.assertFalse(booking.operator_assignments.filter(status='REQUESTED').exists())
+                self.client.force_authenticate(None)
+
     def test_quick_access_logins(self):
         User.objects.create_superuser(username='demo_admin', email='demo_admin@example.test',
             password=PASSWORD, role='Admin', is_verified=True, is_email_verified=True)
