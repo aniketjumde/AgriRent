@@ -471,7 +471,12 @@ try {
             -WorkingDirectory $backendDirectory -EnvironmentOverrides $backendEnvironmentOverrides `
             -ClearEnvironmentVariables @('AGRIRENT_DEMO_ADMIN_PASSWORD') -Purpose 'Pune demo verification'
 
+        # Keep the isolated demo DB selection and sanitized settings for the
+        # Admin command as well; only the one-shot password is added here.
         $adminEnvironmentOverrides = @{}
+        foreach ($name in $backendEnvironmentOverrides.Keys) {
+            $adminEnvironmentOverrides[$name] = $backendEnvironmentOverrides[$name]
+        }
         if ($demoAdminPassword) {
             $adminEnvironmentOverrides['AGRIRENT_DEMO_ADMIN_PASSWORD'] = $demoAdminPassword
         }
