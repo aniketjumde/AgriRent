@@ -92,6 +92,8 @@ function Get-AgriRentDemoEnvironmentOverrides {
     param([hashtable]$EnvironmentValues = @{})
     $values = @{}
     foreach ($name in $EnvironmentValues.Keys) { $values[$name] = $EnvironmentValues[$name] }
+    # This secret is consumed only by the one-shot setup command, never by app services.
+    $null = $values.Remove('AGRIRENT_DEMO_ADMIN_PASSWORD')
     # Always discard configured database values. Demo may use test-mode
     # Razorpay credentials only; never pass live keys to the isolated backend.
     foreach ($name in @('DATABASE_URL', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_HOST', 'DB_PORT')) {
