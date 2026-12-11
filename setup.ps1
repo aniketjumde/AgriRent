@@ -345,6 +345,7 @@ try {
     $backendDirectory = Join-Path $rootDirectory 'backend'
     $frontendDirectory = Join-Path $rootDirectory 'frontend'
     $backendEnvironment = Join-Path $backendDirectory '.env'
+    $backendLocalEnvironment = Join-Path $backendDirectory '.env.local'
     $backendTemplate = Join-Path $backendDirectory '.env.example'
     $frontendEnvironment = Join-Path $frontendDirectory '.env'
     $frontendTemplate = Join-Path $frontendDirectory '.env.example'
@@ -440,8 +441,11 @@ try {
     $backendEnvironmentOverrides = Get-AgriRentDotEnvValues -Files @($backendEnvironment, $rootEnvironment)
     $demoAdminPassword = ''
     if (-not $UseConfiguredDatabase) {
+        $adminPasswordEnvironmentValues = Get-AgriRentDotEnvValues -Files @($backendLocalEnvironment) `
+            -Names @('AGRIRENT_DEMO_ADMIN_PASSWORD')
         $demoAdminPassword = Get-AgriRentSetting -Name 'AGRIRENT_DEMO_ADMIN_PASSWORD' `
-            -DefaultValue '' -DotEnvValues $backendEnvironmentOverrides
+            -DefaultValue '' -DotEnvValues $adminPasswordEnvironmentValues
+        $adminPasswordEnvironmentValues = $null
         $backendEnvironmentOverrides = Get-AgriRentDemoEnvironmentOverrides -EnvironmentValues $backendEnvironmentOverrides
         $remoteDatabase = $false
         Write-Host 'Using the isolated local Pune demo database; live payment credentials are not used.' -ForegroundColor Cyan
