@@ -49,9 +49,13 @@ class OperatorDispatchRetryTests(TestCase):
         self.assertEqual(dispatch_booking_to_matching_operators(self.booking).operator_id, offline.id)
 
     def test_category_aliases_match_only_their_canonical_skill_and_inventory(self):
-        operator = self.profile('category_aliases', 18.501, supported_machinery=['Seed Drill', 'Plough'])
+        operator = self.profile('category_aliases', 18.501, supported_machinery=['Seed Drill', 'Plough', 'Cultivator', 'Rotavator'])
         self.assertTrue(category_supported(operator, 'Seeder'))
+        self.assertTrue(category_supported(operator, 'Seed Drill'))
         self.assertTrue(category_supported(operator, 'Other Agricultural Machinery'))
+        self.assertTrue(category_supported(operator, 'Plough'))
+        self.assertTrue(category_supported(operator, 'Cultivator'))
+        self.assertTrue(category_supported(operator, 'Rotavator'))
         self.assertFalse(category_supported(operator, 'Crop Protection Equipment'))
         self.assertFalse(category_supported(operator, 'Harvester'))
 

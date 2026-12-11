@@ -8,10 +8,10 @@ from django.core.management import call_command, CommandError
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
-from api.demo_seed import create_demo_data, PASSWORD
+from api.demo_seed import create_demo_data, PASSWORD, LOCATIONS, refresh_demo_operator_fixtures
 from api.models import Booking, Equipment, OperatorProfile, OperatorJobAssignment, PaymentTransaction, User
 from api.machinery_categories import CANONICAL_MACHINERY_CATEGORIES
-from ai.job_matcher import category_supported, rank_matching_operators_for_booking
+from ai.job_matcher import category_supported, location_is_fresh, rank_matching_operators_for_booking
 from api.operator_views import dispatch_booking_to_matching_operators
 
 
@@ -36,8 +36,16 @@ class PuneDemoSeedTests(TestCase):
         self.assertEqual(Equipment.objects.count(), 60)
         self.assertFalse(Booking.objects.exists())
         self.assertFalse(PaymentTransaction.objects.exists())
-        self.assertFalse(OperatorProfile.objects.exclude(is_online=False, is_available=False,
-            current_latitude=None, current_longitude=None).exists())
+        operators = list(OperatorProfile.objects.order_by('id'))
+        self.assertEqual(len(operators), 30)
+        for number, operator in enumerate(operators, start=1):
+            town, latitude, longitude = LOCATIONS[(number - 1) % len(LOCATIONS)]
+            with self.subTest(operator=number, town=town):
+                self.assertFalse(operator.is_online)
+                self.assertFalse(operator.is_available)
+                self.assertEqual(float(operator.current_latitude), latitude)
+                self.assertEqual(float(operator.current_longitude), longitude)
+                self.assertTrue(location_is_fresh(operator))
         self.assertTrue(all(e.owner.role == 'Owner' and e.is_available for e in Equipment.objects.select_related('owner')))
         self.assertTrue(all(18 <= float(e.location_latitude) <= 20 and 73 <= float(e.location_longitude) <= 75 for e in Equipment.objects.all()))
         for url in set(Equipment.objects.values_list('image_url', flat=True)):
@@ -49,6 +57,99 @@ class PuneDemoSeedTests(TestCase):
                 self.fail(f'Demo image must be locally available: {url}')
         login = self.client.post('/api/auth/login/', {'username':self.farmer.username, 'password':PASSWORD}, format='json')
         self.assertEqual(login.status_code, 200, login.data)
+
+    def test_existing_quick_operators_get_refreshed_demo_gps_and_legacy_machinery_skills(self):
+        operator = self.operator
+        operator.supported_machinery = ['Unrecognized legacy value']
+        operator.current_latitude = None
+        operator.current_longitude = None
+        operator.location_updated_at = timezone.now() - timedelta(days=1)
+        operator.service_radius_km = 0
+        operator.save(update_fields=(
+            'supported_machinery', 'current_latitude', 'current_longitude',
+            'location_updated_at', 'service_radius_km',
+        ))
+
+        refreshed = refresh_demo_operator_fixtures()
+        self.assertEqual(refreshed, 30)
+        operator.refresh_from_db()
+        self.assertTrue(location_is_fresh(operator))
+        self.assertEqual(operator.service_radius_km, 35)
+        self.assertFalse(operator.is_online)
+        self.assertFalse(operator.is_available)
+        for alias in ('Plough', 'Cultivator', 'Rotavator', 'Seed Drill'):
+            with self.subTest(alias=alias):
+                self.assertTrue(category_supported(operator, alias))
+
+    def test_seeded_fixture_locations_cover_each_catalog_item_and_category(self):
+        start = timezone.now() + timedelta(days=3)
+        for equipment in Equipment.objects.select_related('owner').order_by('id'):
+            booking = Booking(
+                farmer=self.farmer, equipment=equipment, start_date=start,
+                end_date=start + timedelta(hours=2), total_cost=100,
+                status='Approved', requires_operator=True,
+                farm_latitude=equipment.location_latitude,
+                farm_longitude=equipment.location_longitude,
+            )
+            matches = rank_matching_operators_for_booking(booking, max_results=None)
+            self.assertTrue(matches, f'No seeded operator can serve {equipment.category} at {equipment.address}.')
+            self.assertEqual(matches[0]['distance_km'], 0)
+
+    def test_owner_approval_immediately_sends_request_and_names_operator_for_participants(self):
+        equipment = Equipment.objects.filter(category='Tractor').order_by('id').first()
+        start = timezone.now() + timedelta(days=4)
+        booking = Booking.objects.create(
+            farmer=self.farmer, equipment=equipment, start_date=start,
+            end_date=start + timedelta(hours=2), total_cost=100,
+            status='Pending', requires_operator=True, payment_before_approval=False,
+            farm_latitude=equipment.location_latitude,
+            farm_longitude=equipment.location_longitude,
+        )
+
+        self.client.force_authenticate(equipment.owner)
+        approved = self.client.patch(
+            f'/api/bookings/{booking.id}/status/', {'status': 'Approved'}, format='json',
+        )
+        self.assertEqual(approved.status_code, 200, approved.data)
+        self.assertEqual(approved.data['operator_dispatch_status'], 'REQUESTED')
+        assignment = OperatorJobAssignment.objects.get(booking=booking, status='REQUESTED')
+        self.assertEqual(assignment.operator.full_name, 'Demo Operator 01')
+        self.assertEqual(booking.operator_assignments.filter(status='REQUESTED').count(), 1)
+
+        self.client.force_authenticate(assignment.operator.user)
+        operator_dashboard = self.client.get('/api/operator/dashboard/')
+        self.assertEqual(operator_dashboard.status_code, 200, operator_dashboard.data)
+        self.assertEqual([job['id'] for job in operator_dashboard.data['new_requests']], [assignment.id])
+
+        for participant in (self.farmer, equipment.owner):
+            self.client.force_authenticate(participant)
+            row = next(item for item in self.client.get('/api/bookings/').data if item['id'] == booking.id)
+            self.assertEqual(row['operator_assignment_details']['status'], 'Request Sent')
+            self.assertEqual(row['operator_assignment_details']['operator_name'], 'Demo Operator 01')
+
+    def test_workflow_worker_persists_request_for_selected_operator_dashboard(self):
+        equipment = Equipment.objects.filter(category='Tractor').order_by('id').first()
+        start = timezone.now() + timedelta(days=5)
+        booking = Booking.objects.create(
+            farmer=self.farmer, equipment=equipment, start_date=start,
+            end_date=start + timedelta(hours=2), total_cost=100,
+            status='Approved', requires_operator=True, payment_before_approval=False,
+            farm_latitude=equipment.location_latitude,
+            farm_longitude=equipment.location_longitude,
+        )
+
+        call_command('run_workflow_worker', once=True)
+        assignment = OperatorJobAssignment.objects.get(booking=booking, status='REQUESTED')
+        self.assertEqual(assignment.operator.current_latitude, equipment.location_latitude)
+        self.assertFalse(assignment.operator.is_online)
+        self.assertFalse(assignment.operator.is_available)
+        self.assertEqual(booking.operator_assignments.filter(status='REQUESTED').count(), 1)
+
+        self.client.force_authenticate(assignment.operator.user)
+        dashboard = self.client.get('/api/operator/dashboard/')
+        self.assertEqual(dashboard.status_code, 200, dashboard.data)
+        self.assertEqual([job['id'] for job in dashboard.data['new_requests']], [assignment.id])
+        self.assertEqual(dashboard.data['new_requests'][0]['status'], 'REQUESTED')
 
     def test_all_demo_operators_cover_every_category_and_receive_future_offers(self):
         operators = list(OperatorProfile.objects.select_related('user').order_by('id'))

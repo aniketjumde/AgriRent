@@ -3,10 +3,13 @@ from datetime import timedelta
 import hashlib
 import hmac
 from unittest.mock import Mock, patch
+from django.db import IntegrityError, transaction
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 from api.models import Booking, Equipment, Notification, OperatorJobAssignment, OperatorProfile, User
+from api.operator_retry import process_operator_dispatch
+from api.operator_views import OP_ACTIVE_ASSIGNMENT_STATES
 from api.prepaid_expiry import expire_prepaid_bookings
 
 
@@ -57,6 +60,153 @@ class PrepaidWorkflowTests(TestCase):
             self.assertEqual(paid.status_code, 200, paid.data)
         booking.refresh_from_db()
         return gateway
+
+    def add_operator(self, number, latitude):
+        user = User.objects.create_user(
+            username=f'pre_op_{number:02d}', email=f'pre_op_{number:02d}@example.test',
+            role='Operator', phone_number=f'90000000{number:02d}',
+        )
+        return OperatorProfile.objects.create(
+            user=user, full_name=f'Prepaid Operator {number:02d}', verification_status='Verified',
+            is_available=True, is_online=True, location_updated_at=timezone.now(),
+            current_latitude=latitude, current_longitude=73.85,
+            supported_machinery=['Tractor'], service_radius_km=50,
+        )
+
+    def assert_single_active_assignment(self, booking, expected):
+        active = booking.operator_assignments.filter(status__in=OP_ACTIVE_ASSIGNMENT_STATES)
+        self.assertEqual(list(active.values_list('pk', flat=True)), [expected.pk])
+        self.assertEqual(
+            booking.operator_assignments.filter(status='REQUESTED').count(),
+            int(expected.status == 'REQUESTED'),
+        )
+
+    def booking_dashboard_row(self, user, booking_id):
+        self.client.force_authenticate(user)
+        response = self.client.get('/api/bookings/')
+        self.assertEqual(response.status_code, 200, response.data)
+        return next(row for row in response.data if row['id'] == booking_id)
+
+    def assert_participant_dispatch_state(self, booking, assignment, *, display_status, matching_status):
+        for participant in (self.farmer, self.owner):
+            with self.subTest(participant=participant.username, state=display_status):
+                row = self.booking_dashboard_row(participant, booking.pk)
+                details = row['operator_assignment_details']
+                self.assertEqual(row['operator_matching_status'], matching_status)
+                self.assertEqual(details['id'], assignment.pk)
+                self.assertEqual(details['status'], display_status)
+                expected_name = (
+                    assignment.operator.full_name
+                    or assignment.operator.user.get_full_name()
+                    or assignment.operator.user.username
+                )
+                self.assertEqual(details['operator_name'], expected_name)
+                self.assertTrue(row['actions']['payment_verified'])
+                if display_status != 'Accepted':
+                    self.assertEqual(details['phone'], '')
+                    self.assertEqual(details['email'], '')
+
+    def test_prepaid_rejection_timeout_reassignment_and_dashboard_sync(self):
+        booking = self.reserve()
+        gateway = self.pay(booking)
+        self.assertEqual(booking.payment_status, 'Captured')
+        capture = booking.payment_transactions.get(status='Captured', purpose='FULL')
+        self.assertEqual(capture.amount, booking.total_cost)
+        self.assertTrue(capture.razorpay_payment_id)
+        gateway.order.create.assert_called_once()
+        gateway.payment.fetch.assert_called_once()
+
+        second_profile = self.add_operator(2, 18.521)
+        third_profile = self.add_operator(3, 18.522)
+        self.client.force_authenticate(self.owner)
+        approved = self.client.patch(
+            f'/api/bookings/{booking.id}/status/', {'status': 'Approved'}, format='json',
+        )
+        self.assertEqual(approved.status_code, 200, approved.data)
+        first_offer = booking.operator_assignments.get(status='REQUESTED')
+        self.assertEqual(first_offer.operator_id, self.profile.id)
+        self.assert_single_active_assignment(booking, first_offer)
+        self.assert_participant_dispatch_state(
+            booking, first_offer, display_status='Request Sent', matching_status='Offer Pending',
+        )
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                OperatorJobAssignment.objects.create(
+                    booking=booking, operator=second_profile, status='REQUESTED',
+                    expires_at=timezone.now() + timedelta(minutes=4),
+                )
+
+        self.client.force_authenticate(self.operator)
+        first_dashboard = self.client.get('/api/operator/dashboard/')
+        self.assertEqual(first_dashboard.status_code, 200, first_dashboard.data)
+        self.assertEqual([item['id'] for item in first_dashboard.data['new_requests']], [first_offer.id])
+
+        rejected = self.client.post(
+            f'/api/operator/jobs/{first_offer.id}/reject/', {'reason': 'Unavailable'}, format='json',
+        )
+        self.assertEqual(rejected.status_code, 200, rejected.data)
+        self.assertTrue(rejected.data['reassignment_created'])
+        second_offer = booking.operator_assignments.get(status='REQUESTED')
+        self.assertEqual(second_offer.operator_id, second_profile.id)
+        self.assert_single_active_assignment(booking, second_offer)
+        self.assert_participant_dispatch_state(
+            booking, second_offer, display_status='Request Sent', matching_status='Offer Pending',
+        )
+
+        self.client.force_authenticate(self.operator)
+        rejected_dashboard = self.client.get('/api/operator/dashboard/')
+        self.assertEqual(rejected_dashboard.status_code, 200, rejected_dashboard.data)
+        self.assertFalse(rejected_dashboard.data['new_requests'])
+        self.assertIn(first_offer.id, [item['id'] for item in rejected_dashboard.data['history_jobs']])
+        self.client.force_authenticate(second_profile.user)
+        second_dashboard = self.client.get('/api/operator/dashboard/')
+        self.assertEqual(second_dashboard.status_code, 200, second_dashboard.data)
+        self.assertEqual([item['id'] for item in second_dashboard.data['new_requests']], [second_offer.id])
+
+        second_offer.expires_at = timezone.now() - timedelta(seconds=1)
+        second_offer.save(update_fields=['expires_at'])
+        expired, _, _ = process_operator_dispatch()
+        self.assertEqual(expired, 1)
+        second_offer.refresh_from_db()
+        self.assertEqual(second_offer.status, 'CANCELLED')
+        self.assertTrue(second_offer.status_history.filter(to_status='CANCELLED', actor_role='System').exists())
+        third_offer = booking.operator_assignments.get(status='REQUESTED')
+        self.assertEqual(third_offer.operator_id, third_profile.id)
+        self.assert_single_active_assignment(booking, third_offer)
+        self.assert_participant_dispatch_state(
+            booking, third_offer, display_status='Request Sent', matching_status='Offer Pending',
+        )
+
+        self.client.force_authenticate(second_profile.user)
+        expired_dashboard = self.client.get('/api/operator/dashboard/')
+        self.assertEqual(expired_dashboard.status_code, 200, expired_dashboard.data)
+        self.assertFalse(expired_dashboard.data['new_requests'])
+        self.assertIn(second_offer.id, [item['id'] for item in expired_dashboard.data['cancelled_jobs']])
+        self.client.force_authenticate(third_profile.user)
+        third_dashboard = self.client.get('/api/operator/dashboard/')
+        self.assertEqual(third_dashboard.status_code, 200, third_dashboard.data)
+        self.assertEqual([item['id'] for item in third_dashboard.data['new_requests']], [third_offer.id])
+
+        accepted = self.client.post(f'/api/operator/jobs/{third_offer.id}/accept/')
+        self.assertEqual(accepted.status_code, 200, accepted.data)
+        self.assertEqual(accepted.data['status'], 'ACCEPTED')
+        booking.refresh_from_db()
+        third_offer.refresh_from_db()
+        self.assertEqual(booking.operator_assigned_id, third_profile.user_id)
+        self.assert_single_active_assignment(booking, third_offer)
+        self.assert_participant_dispatch_state(
+            booking, third_offer, display_status='Accepted', matching_status='Assigned',
+        )
+        self.assertEqual(
+            self.booking_dashboard_row(self.farmer, booking.pk)['operator_assignment_details']['email'],
+            third_profile.user.email,
+        )
+        self.client.force_authenticate(third_profile.user)
+        accepted_dashboard = self.client.get('/api/operator/dashboard/')
+        self.assertEqual(accepted_dashboard.status_code, 200, accepted_dashboard.data)
+        self.assertFalse(accepted_dashboard.data['new_requests'])
+        self.assertIn(third_offer.id, [item['id'] for item in accepted_dashboard.data['upcoming_jobs']])
 
     def test_operator_workflow_with_verified_full_payment(self):
         booking = self.reserve()
