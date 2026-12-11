@@ -13,7 +13,7 @@ class Command(BaseCommand):
     help = 'Run dispatch and prepaid expiry sweeps periodically in a dedicated supervised process.'
 
     def add_arguments(self, parser):
-        parser.add_argument('--interval', type=int, default=60)
+        parser.add_argument('--interval', type=int, default=15)
         parser.add_argument('--once', action='store_true')
 
     def handle(self, *args, **options):

@@ -86,8 +86,10 @@ LOG_DIR="${AGRIRENT_LOG_DIR:-$ROOT_DIR/.logs}"
 [[ "$LOG_DIR" == /* ]] || LOG_DIR="$ROOT_DIR/$LOG_DIR"
 BACKEND_PID_FILE="$PID_DIR/backend.pid"
 FRONTEND_PID_FILE="$PID_DIR/frontend.pid"
+WORKFLOW_WORKER_PID_FILE="$PID_DIR/workflow-worker.pid"
 BACKEND_LOG="$LOG_DIR/backend.log"
 FRONTEND_LOG="$LOG_DIR/frontend.log"
+WORKFLOW_WORKER_LOG="$LOG_DIR/workflow-worker.log"
 CONTROL_LOCK_DIR="$PID_DIR/.control.lock"
 mkdir -p "$PID_DIR" "$LOG_DIR"
 chmod 700 "$PID_DIR" "$LOG_DIR" 2>/dev/null || true
@@ -206,6 +208,9 @@ service_process_matches() {
       ;;
     frontend)
       [[ "$command_line" == *"$VITE_CLI"* && "$command_line" == *--strictPort* ]]
+      ;;
+    workflow-worker)
+      [[ "$command_line" == *"$BACKEND_DIR/manage.py"* && "$command_line" == *run_workflow_worker* ]]
       ;;
     *) return 1 ;;
   esac
@@ -420,6 +425,7 @@ service_is_healthy() {
   case "$1" in
     backend) backend_is_healthy ;;
     frontend) frontend_is_healthy ;;
+    workflow-worker) load_managed_pid workflow-worker ;;
     *) return 1 ;;
   esac
 }
@@ -428,6 +434,7 @@ service_label() {
   case "$1" in
     backend) printf 'Django backend' ;;
     frontend) printf 'Vite frontend' ;;
+    workflow-worker) printf 'Django workflow worker' ;;
     *) printf 'AgriRent service' ;;
   esac
 }
@@ -643,6 +650,60 @@ start_backend() {
   return 1
 }
 
+start_workflow_worker() {
+  local pid start_token attempt
+
+  if load_managed_pid workflow-worker; then
+    echo "Django workflow worker is already running (PID $MANAGED_PID)."
+    return 0
+  fi
+  if ! resolve_python; then
+    return 1
+  fi
+  if [[ ! -f "$BACKEND_DIR/manage.py" ]]; then
+    echo "Backend entry point not found at $BACKEND_DIR/manage.py." >&2
+    return 1
+  fi
+
+  prepare_log "$WORKFLOW_WORKER_LOG" "Django workflow worker"
+  (
+    cd "$BACKEND_DIR"
+    load_env_file "$BACKEND_ENV_FILE" backend
+    load_env_file "$ROOT_ENV_FILE" backend
+    export PYTHONDONTWRITEBYTECODE=1
+    export PYTHONUNBUFFERED=1
+    export AGRIRENT_BACKEND_ORIGIN="$BACKEND_ORIGIN"
+    exec nohup "$PYTHON_BIN" "$BACKEND_DIR/manage.py" run_workflow_worker --interval 15
+  ) >> "$WORKFLOW_WORKER_LOG" 2>&1 &
+  pid=$!
+
+  for ((attempt = 0; attempt < 20; attempt++)); do
+    service_process_matches workflow-worker "$pid" && break
+    process_is_alive "$pid" || break
+    sleep 0.1
+  done
+  if ! service_process_matches workflow-worker "$pid"; then
+    echo "Django workflow worker did not start as the expected project process. Check $WORKFLOW_WORKER_LOG; no unrelated process was signaled." >&2
+    return 1
+  fi
+
+  start_token="$(process_start_token "$pid")"
+  write_pid_file "$WORKFLOW_WORKER_PID_FILE" "$pid" "$start_token"
+  echo "Started Django workflow worker (PID $pid); log: $WORKFLOW_WORKER_LOG"
+  if wait_for_service workflow-worker "$pid" "$start_token"; then
+    echo "Django workflow worker passed its process check."
+    return 0
+  fi
+
+  if same_managed_process workflow-worker "$pid" "$start_token"; then
+    echo "Django workflow worker is still running but failed its process check. Check $WORKFLOW_WORKER_LOG." >&2
+  else
+    remove_pid_file_for_pid "$WORKFLOW_WORKER_PID_FILE" "$pid"
+    echo "Django workflow worker exited before starting. Check $WORKFLOW_WORKER_LOG." >&2
+  fi
+  return 1
+}
+
 start_frontend() {
   local port_state pid start_token attempt vite_bind_host
   vite_bind_host="$FRONTEND_BIND_HOST"
@@ -740,16 +801,21 @@ start_frontend() {
 start_services() {
   local status=0
   echo "Starting AgriRent services from $ROOT_DIR..."
-  start_backend || status=1
+  if start_backend; then
+    start_workflow_worker || status=1
+  else
+    status=1
+  fi
   start_frontend || status=1
 
   if (( status != 0 )); then
     echo "AgriRent startup is incomplete. Review the service-specific logs in $LOG_DIR." >&2
     return 1
   fi
-  echo "Both services are running and responding."
+  echo "Backend, workflow worker, and frontend are running."
   echo "  Backend:  http://$BACKEND_CONNECT_URL_HOST:$BACKEND_PORT (health: /api/health/)"
   echo "  Frontend: http://$FRONTEND_CONNECT_URL_HOST:$FRONTEND_PORT"
+  echo "  Worker:   polling dispatch and expiry every 15 seconds (log: $WORKFLOW_WORKER_LOG)"
   return 0
 }
 
@@ -762,6 +828,10 @@ stop_service() {
   local pid start_token elapsed port_state
 
   if ! load_managed_pid "$service"; then
+    if [[ "$service" == workflow-worker ]]; then
+      echo "$label is not running (no valid managed PID file)."
+      return 0
+    fi
     if port_is_listening "$port" "$connect_host"; then
       if service_is_healthy "$service"; then
         echo "$label is responding on port $port, but has no verifiable AgriRent PID file; left untouched." >&2
@@ -820,17 +890,19 @@ stop_service() {
   fi
   remove_pid_file_for_pid "$pid_file" "$pid"
 
-  if port_is_listening "$port" "$connect_host"; then
-    if service_is_healthy "$service"; then
-      echo "Stopped the managed $service process (PID $pid), but the service still responds on port $port; another listener may be active and was left untouched." >&2
-      return 1
-    fi
-    echo "Stopped the managed $service process (PID $pid); port $port still has a listener that did not pass the service health check, so it was left untouched."
-  else
-    port_state=$?
-    if (( port_state == 2 )); then
-      echo "Stopped the managed $service process (PID $pid); unable to verify port $port afterwards." >&2
-      return 1
+  if [[ "$service" != workflow-worker ]]; then
+    if port_is_listening "$port" "$connect_host"; then
+      if service_is_healthy "$service"; then
+        echo "Stopped the managed $service process (PID $pid), but the service still responds on port $port; another listener may be active and was left untouched." >&2
+        return 1
+      fi
+      echo "Stopped the managed $service process (PID $pid); port $port still has a listener that did not pass the service health check, so it was left untouched."
+    else
+      port_state=$?
+      if (( port_state == 2 )); then
+        echo "Stopped the managed $service process (PID $pid); unable to verify port $port afterwards." >&2
+        return 1
+      fi
     fi
   fi
 
@@ -840,8 +912,9 @@ stop_service() {
 
 stop_services() {
   local status=0
-  stop_service backend "$BACKEND_PORT" "$BACKEND_CONNECT_HOST" || status=1
+  stop_service workflow-worker "" "" || status=1
   stop_service frontend "$FRONTEND_PORT" "$FRONTEND_CONNECT_HOST" || status=1
+  stop_service backend "$BACKEND_PORT" "$BACKEND_CONNECT_HOST" || status=1
   if (( status == 0 )); then
     echo "AgriRent managed services are stopped."
   fi

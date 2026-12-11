@@ -1,6 +1,7 @@
 from django.utils import timezone as gps_test_timezone
 from datetime import timedelta
 from unittest.mock import patch
+from django.conf import settings
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -57,11 +58,12 @@ class OperatorDispatchRetryTests(TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data['recommendations'][0]['operator']['operator_id'], near.id)
 
-    def test_rejection_and_expiry_redispatch_without_dashboard_poll(self):
+    def test_rejection_and_expiry_redispatch_until_acceptance(self):
         near = self.profile('reject_near', 18.501)
         mid = self.profile('reject_mid', 18.52)
         far = self.profile('reject_far', 18.55)
         offer = dispatch_booking_to_matching_operators(self.booking)
+        self.assertEqual(offer.operator_id, near.id)
         self.client.force_authenticate(near.user)
         rejected = self.client.post(f'/api/operator/jobs/{offer.id}/reject/', {'reason':'busy'}, format='json')
         self.assertEqual(rejected.status_code, 200, rejected.data)
@@ -76,6 +78,29 @@ class OperatorDispatchRetryTests(TestCase):
         next_offer.refresh_from_db()
         self.assertEqual(next_offer.status, 'CANCELLED')
         self.assertTrue(next_offer.status_history.filter(to_status='CANCELLED', actor_role='System').exists())
+
+        self.client.force_authenticate(far.user)
+        accepted = self.client.post(f'/api/operator/jobs/{replacement.id}/accept/')
+        self.assertEqual(accepted.status_code, 200, accepted.data)
+        self.assertEqual(accepted.data['status'], 'ACCEPTED')
+        self.booking.refresh_from_db()
+        replacement.refresh_from_db()
+        self.assertEqual(self.booking.operator_assigned_id, far.user_id)
+        self.assertEqual(replacement.status, 'ACCEPTED')
+        process_operator_dispatch()
+        self.assertFalse(self.booking.operator_assignments.filter(status='REQUESTED').exists())
+        self.assertEqual(self.booking.operator_assignments.filter(status='ACCEPTED').count(), 1)
+
+    def test_default_offer_timeout_is_four_minutes(self):
+        self.assertEqual(settings.OPERATOR_OFFER_MINUTES, 4)
+
+    @override_settings(OPERATOR_OFFER_MINUTES=7)
+    def test_offer_acceptance_window_is_configurable(self):
+        self.profile('configured_timeout', 18.501)
+        offer = dispatch_booking_to_matching_operators(self.booking)
+        acceptance_window = offer.expires_at - offer.requested_at
+        self.assertLess(acceptance_window, timedelta(minutes=7))
+        self.assertGreater(acceptance_window, timedelta(minutes=6, seconds=59))
 
     def test_approval_waiting_notifies_and_online_update_retries(self):
         self.booking.status = 'Pending'
@@ -100,6 +125,12 @@ class OperatorDispatchRetryTests(TestCase):
         farmer_booking = next(b for b in self.client.get('/api/bookings/').data if b['id'] == self.booking.id)
         self.assertEqual(farmer_booking['operator_matching_status'], 'Offer Pending')
         self.assertEqual(farmer_booking['latest_assignment']['id'], offer.id)
+        self.assertEqual(farmer_booking['operator_assignment_details']['status'], 'Request Sent')
+        self.assertEqual(farmer_booking['operator_assignment_details']['operator_name'], operator.user.username)
+        self.client.force_authenticate(self.owner)
+        owner_booking = next(b for b in self.client.get('/api/bookings/').data if b['id'] == self.booking.id)
+        self.assertEqual(owner_booking['operator_assignment_details']['status'], 'Request Sent')
+        self.assertEqual(owner_booking['operator_assignment_details']['operator_name'], operator.user.username)
 
     def test_future_non_overlapping_and_stale_offer(self):
         op = self.profile('busy_future', 18.501, current_work_status='On Job')

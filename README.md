@@ -10,13 +10,13 @@ From the repository root, run:
 .\start.ps1
 ```
 
-The first run checks for Python and Node.js, creates a Python virtual environment, installs backend and frontend dependencies, configures local environment files when they are missing, runs Django checks and local database migrations, then starts Django and Vite. If Python or Node.js is missing, setup offers to install Python 3.11 and Node.js LTS with `winget`. To accept the installer flow without a prompt, use `.\start.ps1 -InstallMissingTools` (winget may request installer/elevation approval). You can also run setup explicitly:
+The first run checks for Python and Node.js, creates a Python virtual environment, installs backend and frontend dependencies, configures local environment files when they are missing, runs Django checks and local database migrations, then starts Django, the workflow worker, and Vite. The worker runs operator-dispatch and prepaid-expiry sweeps every 15 seconds. If Python or Node.js is missing, setup offers to install Python 3.11 and Node.js LTS with `winget`. To accept the installer flow without a prompt, use `.\start.ps1 -InstallMissingTools` (winget may request installer/elevation approval). You can also run setup explicitly:
 
 ```powershell
 .\setup.ps1
 ```
 
-Open the frontend at **http://localhost:5173**. The API is proxied to **http://127.0.0.1:8000** by Vite. Startup checks both services and prevents duplicate managed processes. If a later service fails to start, it attempts to stop only services started by that invocation; previously running and unmanaged processes remain untouched.
+Open the frontend at **http://localhost:5173**. The API is proxied to **http://127.0.0.1:8000** by Vite. Startup checks all three services and prevents duplicate managed processes. If a later service fails to start, it attempts to stop only services started by that invocation; previously running and unmanaged processes remain untouched.
 
 Stop or restart the services from the repository root:
 
@@ -25,7 +25,7 @@ Stop or restart the services from the repository root:
 .\restart.ps1
 ```
 
-`restart.ps1` stops the current services before starting them again. The scripts validate process identity and leave unrelated or unverifiable listeners untouched. Runtime process records are kept in `.pids\`; standard output/error logs are in `.logs\`.
+`restart.ps1` stops the current services before starting them again. The scripts validate process identity and leave unrelated or unverifiable listeners untouched. Runtime process records are kept in `.pids\`; standard output/error logs, including `workflow-worker.log`, are in `.logs\`.
 
 ### Windows prerequisites and behavior
 
@@ -83,7 +83,7 @@ Pop-Location
 
 ## Linux and macOS
 
-The existing Bash lifecycle scripts remain available and are unchanged by the Windows scripts:
+The Bash lifecycle scripts are also available on Linux and macOS:
 
 ```bash
 ./start.sh

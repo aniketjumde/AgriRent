@@ -35,6 +35,7 @@ services:
       - DB_HOST=db
       - DB_PORT=5432
       - DJANGO_SECRET_KEY=local-dev-secret-key-change-in-production
+      - OPERATOR_OFFER_MINUTES=${OPERATOR_OFFER_MINUTES:-4}
       # Export private Razorpay Test Mode credentials in the host environment before starting Compose.
       - RAZORPAY_KEY_ID=${RAZORPAY_KEY_ID:-}
       - RAZORPAY_KEY_SECRET=${RAZORPAY_KEY_SECRET:-}
@@ -48,7 +49,7 @@ services:
 
   workflow-worker:
     build: ./backend
-    command: python manage.py run_workflow_worker --interval 60
+    command: python manage.py run_workflow_worker --interval 15
     restart: unless-stopped
     volumes:
       - ./backend:/app
@@ -60,6 +61,7 @@ services:
       - DB_HOST=db
       - DB_PORT=5432
       - DJANGO_SECRET_KEY=local-dev-secret-key-change-in-production
+      - OPERATOR_OFFER_MINUTES=${OPERATOR_OFFER_MINUTES:-4}
       - RAZORPAY_KEY_ID=${RAZORPAY_KEY_ID:-}
       - RAZORPAY_KEY_SECRET=${RAZORPAY_KEY_SECRET:-}
       - RAZORPAY_WEBHOOK_SECRET=${RAZORPAY_WEBHOOK_SECRET:-}
