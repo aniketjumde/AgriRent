@@ -395,7 +395,7 @@ class BookingSerializer(serializers.ModelSerializer):
             return 'Assigned' if active.filter(operator__user_id=obj.operator_assigned_id).exists() else 'Needs Reconciliation'
         if active.exists():
             return 'Offer Pending'
-        return 'Awaiting Operator'
+        return 'Searching for Operator...' if obj.status in {'Approved', 'Awaiting Dispatch'} else 'Needs Reconciliation'
 
     def get_work_duration_seconds(self, obj):
         if not obj.work_started_at or not obj.work_completed_at:
@@ -474,9 +474,18 @@ class BookingSerializer(serializers.ModelSerializer):
         # Prefer a currently valid offer/assignment over older rejected offers.
         current = assignments.filter(status__in=OP_ACTIVE_ASSIGNMENT_STATES).exclude(
             status='REQUESTED', expires_at__lte=timezone.now()).order_by('-requested_at', '-id').first()
+        if not current:
+            if obj.status == 'Pending':
+                return {'status': 'Awaiting Owner Approval'}
+            if obj.operator_assigned_id and obj.status in {'Approved', 'Awaiting Dispatch'}:
+                return {'status': 'Needs Reconciliation'}
+            if obj.status in {'Approved', 'Awaiting Dispatch'}:
+                return {'status': 'Searching for Operator...'}
         latest = current or assignments.order_by('-requested_at', '-id').first()
         if not latest:
-            return {'status': 'Awaiting Operator'}
+            if obj.status in {'Approved', 'Awaiting Dispatch'}:
+                return {'status': 'Searching for Operator...'}
+            return {'status': 'No active operator request'}
         if latest.status == 'REQUESTED':
             display_status = 'Expired' if latest.expires_at and latest.expires_at <= timezone.now() else 'Request Sent'
         elif latest.status == 'REJECTED':
@@ -485,8 +494,10 @@ class BookingSerializer(serializers.ModelSerializer):
             display_status = 'Expired'
         elif latest.accepted_at and latest.status in OperatorJobAssignmentSerializer.CONTACT_SHARING_STATES:
             display_status = 'Accepted'
+        elif latest.status == 'CANCELLED':
+            display_status = 'No active operator request'
         else:
-            display_status = 'Awaiting Operator'
+            display_status = 'Searching for Operator...' if obj.status in {'Approved', 'Awaiting Dispatch'} else 'No active operator request'
         profile = latest.operator
         confirmed = display_status == 'Accepted'
         return {

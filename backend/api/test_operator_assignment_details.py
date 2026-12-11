@@ -24,7 +24,7 @@ class OperatorAssignmentDetailsTests(TestCase):
         return next(row for row in response.data if row['id'] == self.booking.pk)['operator_assignment_details']
 
     def test_no_offer_request_acceptance_and_privacy(self):
-        self.assertEqual(self.fetch(self.farmer)['status'], 'Awaiting Operator')
+        self.assertEqual(self.fetch(self.farmer)['status'], 'Searching for Operator...')
         assignment = OperatorJobAssignment.objects.create(booking=self.booking, operator=self.profile, status='REQUESTED', expires_at=timezone.now()+timedelta(minutes=10))
         for viewer in (self.farmer, self.owner):
             detail = self.fetch(viewer)
@@ -51,11 +51,11 @@ class OperatorAssignmentDetailsTests(TestCase):
 
     def test_rejected_expired_and_new_request(self):
         first = OperatorJobAssignment.objects.create(booking=self.booking, operator=self.profile, status='REJECTED')
-        self.assertEqual(self.fetch(self.farmer)['status'], 'Rejected')
+        self.assertEqual(self.fetch(self.farmer)['status'], 'Searching for Operator...')
         first.status = 'CANCELLED'
         first.status_notes = 'Operator offer expired before acceptance.'
         first.save(update_fields=['status', 'status_notes'])
-        self.assertEqual(self.fetch(self.owner)['status'], 'Expired')
+        self.assertEqual(self.fetch(self.owner)['status'], 'Searching for Operator...')
         operator = User.objects.create_user(username='operator2', email='operator2@example.test', password='x', role='Operator')
         profile = OperatorProfile.objects.create(user=operator, full_name='New Operator')
         second = OperatorJobAssignment.objects.create(booking=self.booking, operator=profile, status='REQUESTED', expires_at=timezone.now()+timedelta(minutes=5))
@@ -63,7 +63,7 @@ class OperatorAssignmentDetailsTests(TestCase):
         self.assertEqual((details['id'], details['operator_name'], details['status']), (second.id, 'New Operator', 'Request Sent'))
         second.expires_at = timezone.now()-timedelta(seconds=1)
         second.save(update_fields=['expires_at'])
-        self.assertEqual(self.fetch(self.farmer)['status'], 'Expired')
+        self.assertEqual(self.fetch(self.farmer)['status'], 'Searching for Operator...')
 
     def test_operator_can_set_photo_but_not_verification(self):
         self.client.force_authenticate(self.profile.user)

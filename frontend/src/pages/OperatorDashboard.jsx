@@ -1,6 +1,7 @@
 import { Component, useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import BookingTimeline from '../components/BookingTimeline';
+import { MACHINERY_CATEGORIES, machineryCategoryMatches } from '../utils/machineryCategories';
 import OperatorActiveJob from '../components/OperatorActiveJob';
 import {
   Tractor, CheckCircle, DollarSign, Check, RefreshCw, Radio, ChevronRight,
@@ -255,9 +256,9 @@ export default function OperatorDashboard() {
 
   const toggleMachineryChoice = (cat) => {
     setEditProfile(prev => {
-      const exists = prev.supported_machinery.includes(cat);
-      const list = exists 
-        ? prev.supported_machinery.filter(c => c !== cat)
+      const exists = prev.supported_machinery.some(value => machineryCategoryMatches(value, cat));
+      const list = exists
+        ? prev.supported_machinery.filter(value => !machineryCategoryMatches(value, cat))
         : [...prev.supported_machinery, cat];
       return { ...prev, supported_machinery: list };
     });
@@ -650,8 +651,8 @@ export default function OperatorDashboard() {
                     Supported Agricultural Machinery Types
                   </label>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                    {['Tractor', 'Harvester', 'Rotavator', 'Seeder', 'Sprayer', 'Crop Protection Equipment'].map(cat => {
-                      const selected = editProfile.supported_machinery.includes(cat);
+                    {MACHINERY_CATEGORIES.map(cat => {
+                      const selected = editProfile.supported_machinery.some(value => machineryCategoryMatches(value, cat));
                       return (
                         <button
                           key={cat}

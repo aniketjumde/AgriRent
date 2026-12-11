@@ -16,6 +16,7 @@ import VoiceBookingModal from '../components/VoiceBookingModal';
 import { loadRazorpayCheckout } from '../lib/razorpayCheckout';
 
 import { getFallbackImage, handleImageError } from '../components/machineryImages';
+import { MACHINERY_CATEGORIES, canonicalMachineryCategory, machineryCategoryMatches } from '../utils/machineryCategories';
 
 const displayAvailability = status => status === 'Under Maintenance' ? 'Maintenance' : (status || 'Checking');
 
@@ -415,7 +416,7 @@ export default function FarmerDashboard() {
         lat: String(lat),
         lng: String(lng),
         radius: radius,
-        category: cat || '',
+        category: cat ? (canonicalMachineryCategory(cat) || cat) : '',
         max_price: maxP || '',
         availability: avail || 'all',
         sort_by: sort || 'distance'
@@ -1225,9 +1226,9 @@ export default function FarmerDashboard() {
 
   const handleReviewFromAdvisor = (recResult) => {
     const cat = recResult?.recommended_category?.toLowerCase() || '';
-    const matchingListing = listings.find(l => l.category?.toLowerCase() === cat && l.is_available) ||
-                            listings.find(l => l.category?.toLowerCase().includes(cat) && l.is_available) ||
-                            listings.find(l => l.category?.toLowerCase() === cat) ||
+    const matchingListing = listings.find(l => machineryCategoryMatches(l.category, cat) && l.is_available) ||
+                            listings.find(l => (l.category || '').toLowerCase().includes(cat) && l.is_available) ||
+                            listings.find(l => machineryCategoryMatches(l.category, cat)) ||
                             listings[0];
 
     if (!matchingListing) {
@@ -1386,7 +1387,7 @@ export default function FarmerDashboard() {
       (item.category || '').toLowerCase().includes(term) ||
       (item.address || '').toLowerCase().includes(term) ||
       (item.owner_name || '').toLowerCase().includes(term);
-    const matchesCategory = categoryFilter ? item.category === categoryFilter : true;
+    const matchesCategory = categoryFilter ? machineryCategoryMatches(item.category, categoryFilter) : true;
     const matchesPrice = parseFloat(item.rental_price_per_hour) <= maxPriceFilter;
     const matchesAvailability = hasFarmCoordinates || availabilityFilter === 'all' || (availabilityFilter === 'available' ? item.current_availability_status === 'Available' : item.current_availability_status !== 'Available');
     return matchesSearch && matchesCategory && matchesPrice && matchesAvailability;
@@ -1881,7 +1882,7 @@ export default function FarmerDashboard() {
               </select>
 
               <div className="flex flex-wrap gap-1.5 w-full pt-1">
-                {['', 'Tractor', 'Harvester', 'Rotavator', 'Cultivator', 'Plough', 'Seed Drill', 'Sprayer', 'Crop Protection Equipment'].map(cat => (
+                {['', ...MACHINERY_CATEGORIES].map(cat => (
                   <button
                     key={cat}
                     onClick={() => setCategoryFilter(cat)}
@@ -2333,7 +2334,7 @@ export default function FarmerDashboard() {
 
                           {(b.requires_operator || b.operator_assigned) && (
                             <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-950/40 dark:text-blue-300 text-[8px] font-black uppercase flex items-center gap-1.5">
-                              <span>🚜 Operator: {b.operator_assignment_details?.status === 'Accepted' ? b.operator_assignment_details.operator_name : (b.operator_assignment_details?.status || 'Awaiting Operator')}</span>
+                              <span>🚜 Operator: {b.operator_assignment_details?.status === 'Accepted' ? b.operator_assignment_details.operator_name : b.operator_assignment_details?.status === 'Request Sent' && b.operator_assignment_details?.operator_name ? `Request sent to ${b.operator_assignment_details.operator_name}` : (b.operator_assignment_details?.status || 'Searching for Operator...')}</span>
                               {b.operator_assignment_details?.status === 'Accepted' && b.latest_assignment && (
                                 <button
                                   type="button"
@@ -2414,7 +2415,7 @@ export default function FarmerDashboard() {
                             Cancel Rent
                           </button>
                         )}
-                        {b.operator_matching_status === 'Awaiting Operator' && <span className="text-amber-700 text-[10px]">Awaiting Operator — matching will retry. Cancel for a refund request and book a different time if needed.</span>}
+                        {b.operator_matching_status === 'Searching for Operator...' && <span className="text-amber-700 text-[10px]">Searching for Operator... Matching will retry automatically; no action is needed.</span>}
                         {b.status === 'Completed' && b.requires_return_confirmation && !b.equipment_returned_at && (
                           <span className="text-amber-600 text-[10px] font-bold">Awaiting owner return confirmation</span>
                         )}
@@ -4024,8 +4025,8 @@ export default function FarmerDashboard() {
         onBookingCreated={loadDashboardData}
         onVoiceParse={(parsedData) => {
           setIsVoiceOpen(false);
-          const match = listings.find(l => l.category.toLowerCase() === parsedData.equipment_type.toLowerCase() && l.is_available) || 
-                        listings.find(l => l.category.toLowerCase() === parsedData.equipment_type.toLowerCase()) || 
+          const match = listings.find(l => machineryCategoryMatches(l.category, parsedData.equipment_type) && l.is_available) ||
+                        listings.find(l => machineryCategoryMatches(l.category, parsedData.equipment_type)) ||
                         listings[0];
           
           if (match) {

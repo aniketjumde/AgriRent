@@ -5,6 +5,7 @@ from django.conf import settings
 from django.db.models import Q
 from django.utils import timezone
 from api.models import OperatorProfile, OperatorJobAssignment
+from api.machinery_categories import canonical_machinery_category
 
 ACTIVE = ('REQUESTED', 'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP',
           'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS', 'WORK_COMPLETED', 'RETURNING_TO_PICKUP', 'ARRIVED_AT_RETURN')
@@ -30,9 +31,12 @@ def search_radii():
 
 
 def category_supported(profile, category):
-    # Normalize spelling/case only; no skill is inferred from an unrelated category.
+    """Match canonical categories and known synonyms without inventing skills."""
+    requested = canonical_machinery_category(category)
     supported = profile.supported_machinery
-    return isinstance(supported, list) and any(isinstance(item, str) and item.strip().casefold() == str(category).strip().casefold() for item in supported)
+    return bool(requested and isinstance(supported, list) and any(
+        canonical_machinery_category(item) == requested for item in supported
+    ))
 
 
 def location_is_fresh(profile):
@@ -42,7 +46,10 @@ def location_is_fresh(profile):
 
 
 def operator_eligible(profile, booking):
-    if not (profile.verification_status == 'Verified' and profile.is_online and profile.is_available
+    # Presence flags describe an Operator's current state, not a future reservation.
+    # The matcher separately enforces actual schedule conflicts; verification, a fresh
+    # location, and an explicit category match remain required here.
+    if not (profile.verification_status == 'Verified'
             and profile.user.is_active and profile.user.role == 'Operator'
             and category_supported(profile, booking.equipment.category) and location_is_fresh(profile)):
         return False
@@ -81,7 +88,7 @@ def rank_matching_operators_for_booking(booking, max_results=5, exclude_operator
     if not radii:
         return []
     candidates = OperatorProfile.objects.select_related('user').filter(
-        verification_status='Verified', is_available=True, is_online=True,
+        verification_status='Verified',
         current_latitude__isnull=False, current_longitude__isnull=False,
         user__is_active=True, user__role='Operator')
     excluded = set(exclude_operator_ids or ())

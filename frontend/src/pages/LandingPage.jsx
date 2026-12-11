@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { MACHINERY_CATEGORIES, machineryCategoryMatches } from '../utils/machineryCategories';
 import { Tractor, Sprout, Bot, ShieldCheck, ArrowRight, Star, Sparkles, Mic, MapPin, Search, Compass, RefreshCw } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
@@ -74,7 +75,7 @@ export default function LandingPage({ onNavigate }) {
 
   // Filter listings by category
   const filteredListings = listings.filter(item => {
-    return selectedCategory ? item.category === selectedCategory : true;
+    return selectedCategory ? machineryCategoryMatches(item.category, selectedCategory) : true;
   });
 
   // Client-Side AI Suitability Fallback
@@ -263,7 +264,7 @@ export default function LandingPage({ onNavigate }) {
       <div className="max-w-7xl mx-auto px-6 py-8 border-t border-slate-200/50 dark:border-slate-800/50">
         <h3 className="text-sm font-extrabold text-slate-400 uppercase tracking-widest text-center mb-6">Machinery Categories</h3>
         <div className="flex flex-wrap justify-center gap-3">
-          {['', 'Tractor', 'Harvester', 'Rotavator', 'Seeder', 'Sprayer', 'Crop Protection Equipment'].map(cat => (
+          {['', ...MACHINERY_CATEGORIES].map(cat => (
             <button
               key={cat}
               onClick={() => setSelectedCategory(cat)}

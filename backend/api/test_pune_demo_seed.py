@@ -10,6 +10,9 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 from api.demo_seed import create_demo_data, PASSWORD
 from api.models import Booking, Equipment, OperatorProfile, OperatorJobAssignment, PaymentTransaction, User
+from api.machinery_categories import CANONICAL_MACHINERY_CATEGORIES
+from ai.job_matcher import category_supported, rank_matching_operators_for_booking
+from api.operator_views import dispatch_booking_to_matching_operators
 
 
 @override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'],
@@ -46,6 +49,46 @@ class PuneDemoSeedTests(TestCase):
                 self.fail(f'Demo image must be locally available: {url}')
         login = self.client.post('/api/auth/login/', {'username':self.farmer.username, 'password':PASSWORD}, format='json')
         self.assertEqual(login.status_code, 200, login.data)
+
+    def test_all_demo_operators_cover_every_category_and_receive_future_offers(self):
+        operators = list(OperatorProfile.objects.select_related('user').order_by('id'))
+        self.assertEqual(len(operators), 30)
+        self.assertTrue(all(not operator.is_online and not operator.is_available for operator in operators))
+
+        qualified_by_category = {
+            category: [operator for operator in operators if category_supported(operator, category)]
+            for category in CANONICAL_MACHINERY_CATEGORIES
+        }
+        for category, qualified in qualified_by_category.items():
+            with self.subTest(category=category):
+                self.assertGreaterEqual(len(qualified), 10)
+
+        for index, category in enumerate(CANONICAL_MACHINERY_CATEGORIES):
+            equipment = Equipment.objects.filter(category=category).order_by('id').first()
+            self.assertIsNotNone(equipment, f'Pune demo catalog is missing {category}')
+            OperatorProfile.objects.filter(pk__in=[operator.pk for operator in operators]).update(
+                current_latitude=equipment.location_latitude,
+                current_longitude=equipment.location_longitude,
+                location_updated_at=timezone.now(),
+            )
+            start = timezone.now() + timedelta(days=10 + index)
+            booking = Booking.objects.create(
+                farmer=self.farmer, equipment=equipment, start_date=start,
+                end_date=start + timedelta(hours=2), total_cost=100,
+                status='Approved', requires_operator=True,
+                farm_latitude=equipment.location_latitude, farm_longitude=equipment.location_longitude,
+            )
+            matches = rank_matching_operators_for_booking(booking, max_results=None)
+            self.assertEqual(
+                [match['operator'].id for match in matches],
+                [operator.id for operator in qualified_by_category[category]],
+            )
+            if category == 'Tractor':
+                self.assertEqual(len(matches), 30, 'Every existing demo operator account should be exercised.')
+            offer = dispatch_booking_to_matching_operators(booking)
+            self.assertIsNotNone(offer, f'No automatic operator request was sent for {category}')
+            self.assertEqual(offer.status, 'REQUESTED')
+            self.assertEqual(offer.operator_id, matches[0]['operator'].id)
 
     def test_quick_access_logins(self):
         User.objects.create_superuser(username='demo_admin', email='demo_admin@example.test',

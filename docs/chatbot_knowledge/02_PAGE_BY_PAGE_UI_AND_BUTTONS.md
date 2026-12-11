@@ -36,7 +36,7 @@ The top bar is rendered on all authenticated pages.
 - **"Explore Platform Features" button**:
   - *Action*: Smoothly scrolls the viewport to `#interactive-demo`.
 - **Machinery Category Filter Pills**:
-  - *Options*: `Show All Listings`, `Tractor`, `Harvester`, `Rotavator`, `Seeder`, `Sprayer`, `Crop Protection Equipment`.
+  - *Options*: `Show All Listings`, `Tractor`, `Harvester`, `Rotavator`, `Seeder`, `Sprayer`, `Crop Protection Equipment`, `Other Agricultural Machinery`.
   - *Action*: Filters the active machinery listings rendered on the map and card list.
 - **Interactive Equipment Map (`MapComponent.jsx`)**:
   - Draggable Farm Pin: Farmers can drag their farm marker to any location. Distance is recalculated live.

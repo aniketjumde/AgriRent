@@ -8,7 +8,8 @@ from rest_framework.test import APIClient
 from api.models import Booking, Equipment, Notification, OperatorJobAssignment, OperatorProfile, User
 from api.operator_retry import process_operator_dispatch, retry_waiting_operator_bookings
 from api.operator_views import dispatch_booking_to_matching_operators
-from ai.job_matcher import rank_matching_operators_for_booking
+from api.booking_services import BookingWorkflowError, _validate_selected_operator
+from ai.job_matcher import category_supported, rank_matching_operators_for_booking
 
 
 @override_settings(OPERATOR_SEARCH_RADII_KM=(5, 10, 20, 35), OPERATOR_REOFFER_COOLDOWN_MINUTES=60)
@@ -32,6 +33,8 @@ class OperatorDispatchRetryTests(TestCase):
         return OperatorProfile.objects.create(user=user, **defaults)
 
     def test_expanding_radius_nearest_category_and_service_constraints(self):
+        offline = self.profile('not_online', 18.502, is_online=False)
+        busy = self.profile('not_available', 18.503, is_available=False)
         nearest = self.profile('near_radius', 18.52, supported_machinery=[' tractor '])
         middle = self.profile('middle_radius', 18.57)
         outer = self.profile('outer_radius', 18.67)
@@ -39,12 +42,45 @@ class OperatorDispatchRetryTests(TestCase):
         self.profile('small_area', 18.54, service_radius_km=2)
         self.profile('wrong_category', 18.501, supported_machinery=['Harvester'])
         self.profile('not_verified', 18.501, verification_status='Pending')
-        self.profile('not_online', 18.501, is_online=False)
         self.profile('no_coordinates', None)
         matches = rank_matching_operators_for_booking(self.booking, max_results=None)
-        self.assertEqual([r['operator'].id for r in matches], [nearest.id, middle.id, outer.id])
-        self.assertEqual([r['search_radius_km'] for r in matches], [5, 10, 20])
-        self.assertEqual(dispatch_booking_to_matching_operators(self.booking).operator_id, nearest.id)
+        self.assertEqual([r['operator'].id for r in matches], [offline.id, busy.id, nearest.id, middle.id, outer.id])
+        self.assertEqual([r['search_radius_km'] for r in matches], [5, 5, 5, 10, 20])
+        self.assertEqual(dispatch_booking_to_matching_operators(self.booking).operator_id, offline.id)
+
+    def test_category_aliases_match_only_their_canonical_skill_and_inventory(self):
+        operator = self.profile('category_aliases', 18.501, supported_machinery=['Seed Drill', 'Plough'])
+        self.assertTrue(category_supported(operator, 'Seeder'))
+        self.assertTrue(category_supported(operator, 'Other Agricultural Machinery'))
+        self.assertFalse(category_supported(operator, 'Crop Protection Equipment'))
+        self.assertFalse(category_supported(operator, 'Harvester'))
+
+        seeder = Equipment.objects.create(owner=self.owner, title='Seed drill', category='Seeder',
+            description='Test seeder', rental_price_per_hour=100, location_latitude=18.5,
+            location_longitude=73.8, address='Pune', approval_status='Approved', is_available=True)
+        self.client.force_authenticate(self.farmer)
+        catalog = self.client.get('/api/equipment/?category=Seed%20Drill')
+        self.assertEqual([item['id'] for item in catalog.data], [seeder.id])
+        nearby = self.client.get('/api/equipment/nearby/', {
+            'lat':18.51, 'lng':73.8, 'radius':10, 'category':'Seed Drill',
+        })
+        self.assertEqual([item['id'] for item in nearby.data['results']], [seeder.id])
+
+    def test_selected_offline_busy_operator_is_allowed_without_schedule_conflict(self):
+        operator = self.profile('selected_offline_busy', 18.501, is_online=False, is_available=False)
+        payload = {'requires_operator': True, 'farmer_lat': 18.51, 'farmer_lng': 73.8}
+        selected = _validate_selected_operator(
+            self.farmer, operator.id, payload, self.eq, self.start, self.start + timedelta(hours=3)
+        )
+        self.assertEqual(selected.id, operator.id)
+
+        conflict = Booking.objects.create(farmer=self.farmer, equipment=self.eq,
+            start_date=self.start, end_date=self.start + timedelta(hours=1), total_cost=100)
+        OperatorJobAssignment.objects.create(booking=conflict, operator=operator, status='ACCEPTED')
+        with self.assertRaisesRegex(BookingWorkflowError, 'overlapping job'):
+            _validate_selected_operator(
+                self.farmer, operator.id, payload, self.eq, self.start, self.start + timedelta(hours=3)
+            )
 
     def test_ai_api_uses_same_nearest_pickup_match(self):
         near = self.profile('ai_nearest', 18.51, supported_machinery=[' tractor '])
@@ -61,7 +97,7 @@ class OperatorDispatchRetryTests(TestCase):
     def test_rejection_and_expiry_redispatch_until_acceptance(self):
         near = self.profile('reject_near', 18.501)
         mid = self.profile('reject_mid', 18.52)
-        far = self.profile('reject_far', 18.55)
+        far = self.profile('reject_far', 18.55, is_online=False, is_available=False)
         offer = dispatch_booking_to_matching_operators(self.booking)
         self.assertEqual(offer.operator_id, near.id)
         self.client.force_authenticate(near.user)
@@ -102,23 +138,29 @@ class OperatorDispatchRetryTests(TestCase):
         self.assertLess(acceptance_window, timedelta(minutes=7))
         self.assertGreater(acceptance_window, timedelta(minutes=6, seconds=59))
 
-    def test_approval_waiting_notifies_and_online_update_retries(self):
+    def test_approval_waits_for_location_then_retries_offline_operator(self):
         self.booking.status = 'Pending'
         self.booking.save(update_fields=['status'])
-        operator = self.profile('offline_until_retry', 18.501, is_online=False, is_available=False)
+        operator = self.profile('offline_until_retry', None, is_online=False, is_available=False)
         self.client.force_authenticate(self.owner)
         response = self.client.patch(f'/api/bookings/{self.booking.id}/status/', {'status':'Approved'}, format='json')
         self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(response.data['operator_matching_status'], 'Awaiting Operator')
-        self.assertEqual(response.data['operator_dispatch_status'], 'NO_ELIGIBLE_OPERATOR')
-        self.assertEqual(Notification.objects.filter(content__contains='awaiting an eligible operator').count(), 2)
+        self.assertEqual(response.data['operator_matching_status'], 'Searching for Operator...')
+        self.assertEqual(response.data['operator_dispatch_status'], 'SEARCHING_FOR_OPERATOR')
+        no_match = self.client.post(f'/api/operator/request/{self.booking.id}/')
+        self.assertEqual(no_match.status_code, 202, no_match.data)
+        self.assertEqual(no_match.data['message'], 'Searching for Operator...')
+        self.assertEqual(Notification.objects.filter(content__contains='Searching for an Operator').count(), 2)
         retry_waiting_operator_bookings()
-        self.assertEqual(Notification.objects.filter(content__contains='awaiting an eligible operator').count(), 2)
+        self.assertEqual(Notification.objects.filter(content__contains='Searching for an Operator').count(), 2)
         self.client.force_authenticate(operator.user)
         with self.captureOnCommitCallbacks(execute=True):
-            online = self.client.post('/api/operator/availability/', {'is_online':True, 'is_available':True,
-                'current_latitude':18.501, 'current_longitude':73.8}, format='json')
-        self.assertEqual(online.status_code, 200, online.data)
+            location = self.client.post('/api/operator/availability/', {
+                'current_latitude':18.501, 'current_longitude':73.8,
+            }, format='json')
+        self.assertEqual(location.status_code, 200, location.data)
+        self.assertFalse(location.data['is_online'])
+        self.assertFalse(location.data['is_available'])
         offer = self.booking.operator_assignments.get(status='REQUESTED')
         self.assertEqual(offer.operator_id, operator.id)
         self.client.force_authenticate(self.farmer)
@@ -133,7 +175,7 @@ class OperatorDispatchRetryTests(TestCase):
         self.assertEqual(owner_booking['operator_assignment_details']['operator_name'], operator.user.username)
 
     def test_future_non_overlapping_and_stale_offer(self):
-        op = self.profile('busy_future', 18.501, current_work_status='On Job')
+        op = self.profile('busy_future', 18.501, is_online=False, is_available=False, current_work_status='On Job')
         other = Booking.objects.create(farmer=self.farmer, equipment=self.eq, status='In Progress',
             start_date=timezone.now()-timedelta(hours=1), end_date=timezone.now()+timedelta(hours=1),
             total_cost=100, requires_operator=True)
@@ -148,7 +190,7 @@ class OperatorDispatchRetryTests(TestCase):
         assignment.save(update_fields=['status', 'expires_at'])
         self.assertEqual(rank_matching_operators_for_booking(self.booking)[0]['operator'].id, op.id)
 
-    def test_retry_cooldown_and_manual_offline_preference(self):
+    def test_retry_cooldown_ignores_presence_but_prevents_duplicate_offers(self):
         op = self.profile('retry_after_cooldown', 18.501)
         offer = dispatch_booking_to_matching_operators(self.booking)
         self.client.force_authenticate(op.user)
@@ -156,12 +198,15 @@ class OperatorDispatchRetryTests(TestCase):
         self.assertFalse(self.booking.operator_assignments.filter(status='REQUESTED').exists())
         offer.requested_at = timezone.now()-timedelta(minutes=61)
         offer.save(update_fields=['requested_at'])
+        op.is_online = False
         op.is_available = False
-        op.save(update_fields=['is_available'])
+        op.save(update_fields=['is_online', 'is_available'])
         retry_waiting_operator_bookings()
-        self.assertFalse(self.booking.operator_assignments.filter(status='REQUESTED').exists())
+        offer = self.booking.operator_assignments.get(status='REQUESTED')
+        self.assertEqual(offer.operator_id, op.id)
+        op.is_online = True
         op.is_available = True
-        op.save(update_fields=['is_available'])
+        op.save(update_fields=['is_online', 'is_available'])
         retry_waiting_operator_bookings()
         self.assertEqual(self.booking.operator_assignments.filter(status='REQUESTED').count(), 1)
 

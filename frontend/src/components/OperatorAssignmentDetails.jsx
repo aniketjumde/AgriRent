@@ -18,19 +18,20 @@ export default function OperatorAssignmentDetails({ booking }) {
   const details = booking.operator_assignment_details;
   if (!booking.requires_operator || !details) return null;
   const isAccepted = details.status === 'Accepted';
-  const prior = ['Rejected', 'Expired', 'Awaiting Operator'].includes(details.status);
+  const isSearching = details.status === 'Searching for Operator...';
+  const prior = ['Rejected', 'Expired', 'No active operator request'].includes(details.status);
   return <section aria-label="Operator Assignment Details" className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800/40 dark:text-slate-300">
     <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="font-bold text-slate-800 dark:text-slate-100">Operator Assignment Details</h4><strong className={isAccepted ? 'text-emerald-700' : 'text-amber-700'}>{details.status}</strong></div>
     {details.operator_name ? <div className="mt-3 flex items-start gap-3">
       <ProfilePhoto key={details.photo_url || 'empty'} url={details.photo_url} name={details.operator_name} />
       <div className="space-y-1 min-w-0"><p className="font-bold text-slate-800 dark:text-slate-100">{details.operator_name}</p>
-        {prior && <p>Last request recipient; a new operator is not yet confirmed.</p>}
-        {details.status === 'Request Sent' && <p>Request sent; awaiting acceptance.</p>}
+        {prior && <p>Previous request recipient; this operator is not currently assigned.</p>}
+        {details.status === 'Request Sent' && <p>This is the current operator request; awaiting acceptance.</p>}
         <p>Verification: {details.verification_status || 'Unavailable'}</p>
         <p>Supported machinery: {Array.isArray(details.supported_machinery) && details.supported_machinery.length ? details.supported_machinery.join(', ') : 'Not specified'}</p>
         <p>Request sent: {formatTime(details.requested_at)}</p><p>Accepted: {formatTime(details.accepted_at)}</p>
         {isAccepted ? <p>Contact: {details.phone || 'Phone unavailable'}{details.email ? ` · ${details.email}` : ''}</p> : <p>Contact details available after acceptance.</p>}
       </div>
-    </div> : <p className="mt-2">No operator request has been sent yet.</p>}
+    </div> : <p className="mt-2">{isSearching ? 'Matching will retry automatically; the requested operator will appear here when an offer is sent.' : details.status === 'Awaiting Owner Approval' ? 'Operator matching starts after the booking is approved.' : 'No active operator request.'}</p>}
   </section>;
 }

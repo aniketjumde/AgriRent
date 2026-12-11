@@ -8,6 +8,7 @@ from rest_framework.response import Response
 from django.db.models import Q
 
 from .models import Equipment, Booking, OperatorProfile
+from .machinery_categories import canonical_machinery_category
 from .reservation_rules import conflicting_reservations, availability as schedule_status, next_available, buffer_delta
 from .booking_services import (
     BookingWorkflowError, quote_snapshot_for_request,
@@ -47,6 +48,7 @@ def nearby_equipment_view(request):
     ):
         return Response({"error": "Coordinates or search radius are out of range."}, status=status.HTTP_400_BAD_REQUEST)
     category = request.query_params.get('category', '').strip()
+    canonical_category = canonical_machinery_category(category) if category and category.casefold() != 'all' else None
     max_price = request.query_params.get('max_price')
     availability = request.query_params.get('availability', 'all')  # all, available, busy
     search = request.query_params.get('search', '').strip().lower()
@@ -70,8 +72,8 @@ def nearby_equipment_view(request):
     queryset = Equipment.objects.filter(approval_status='Approved').select_related('owner')
 
     # Check category
-    if category and category.lower() != 'all':
-        queryset = queryset.filter(category__iexact=category)
+    if category and category.casefold() != 'all':
+        queryset = queryset.filter(category=canonical_category) if canonical_category else queryset.none()
 
     # Search filter
     if search:

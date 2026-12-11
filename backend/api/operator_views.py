@@ -24,7 +24,7 @@ from .workflow_service import (
     operator_work_status, PHYSICAL_ASSIGNMENT_STATUSES,
 )
 from .booking_services import BookingWorkflowError, parse_bool
-from ai.job_matcher import rank_matching_operators_for_booking, haversine_distance, operator_eligible, schedule_conflicts, location_is_fresh
+from ai.job_matcher import rank_matching_operators_for_booking, haversine_distance, operator_eligible, schedule_conflicts, location_is_fresh, category_supported
 
 logger = logging.getLogger(__name__)
 
@@ -138,7 +138,7 @@ def update_operator_availability_view(request):
         return Response({"error": str(detail)}, status=status.HTTP_400_BAD_REQUEST)
     profile.save()
     _release_operator_availability(profile)
-    if profile.is_online and profile.is_available and profile.verification_status == 'Verified':
+    if coordinates_supplied and profile.verification_status == 'Verified' and profile.user.is_active:
         transaction.on_commit(_retry_on_operator_change)
     return Response(OperatorProfileSerializer(profile).data)
 
@@ -169,7 +169,7 @@ def list_nearby_online_operators_view(request):
     for profile in operators:
         if not location_is_fresh(profile):
             continue
-        if machinery_type and machinery_type not in (profile.supported_machinery or []):
+        if machinery_type and not category_supported(profile, machinery_type):
             continue
         distance = haversine_distance(lat, lng, profile.current_latitude, profile.current_longitude)
         if distance <= min(radius, profile.service_radius_km):
@@ -219,7 +219,7 @@ def admin_operator_verifications_view(request, pk=None):
         profile.verification_notes = request.data.get('verification_notes', '')
         profile.save()
 
-        if profile.verification_status == 'Verified' and profile.is_online and profile.is_available:
+        if profile.verification_status == 'Verified' and profile.user.is_active:
             _retry_on_operator_change()
 
         # Send notification to operator
@@ -252,8 +252,8 @@ def _notify_operator_waiting(booking):
         return
     for user_id in {booking.farmer_id, booking.equipment.owner_id}:
         Notification.objects.create(user_id=user_id, content=(
-            f'Booking #{booking.pk} is awaiting an eligible operator. Matching will retry; '
-            'you may cancel and rebook; any captured payment will enter the refund process.'))
+            f'Booking #{booking.pk}: Searching for an Operator. Matching will retry automatically '
+            'as operators become eligible for the requested schedule.'))
     booking.operator_waiting_notified_at = timezone.now()
     booking.save(update_fields=['operator_waiting_notified_at'])
 
@@ -457,7 +457,12 @@ def find_matching_operators_view(request, booking_id):
                 locked_booking.save(update_fields=['selected_operator_profile'])
             assignment = dispatch_booking_to_matching_operators(locked_booking)
             if not assignment:
-                return Response({"error": "No verified, qualified, available operator matches this booking schedule."}, status=status.HTTP_409_CONFLICT)
+                return Response({
+                    'message': 'Searching for Operator...',
+                    'status': 'SEARCHING_FOR_OPERATOR',
+                    'operator_matching_status': 'Searching for Operator...',
+                    'assignment': None,
+                }, status=status.HTTP_202_ACCEPTED)
             return Response(OperatorJobAssignmentSerializer(assignment, context={'request': request}).data, status=status.HTTP_201_CREATED)
     except Booking.DoesNotExist:
         return Response({"error": "Booking not found."}, status=status.HTTP_404_NOT_FOUND)
@@ -629,7 +634,7 @@ def operator_accept_job_view(request, pk):
                 if booking.status not in {'Approved', 'Awaiting Dispatch'} or booking.end_date <= timezone.now():
                     return Response({"error": "Booking is no longer available for operator acceptance."}, status=status.HTTP_409_CONFLICT)
                 if not _operator_is_eligible(profile, booking):
-                    return Response({"error": "Operator is no longer verified, online, available, or qualified for this booking."}, status=status.HTTP_409_CONFLICT)
+                    return Response({"error": "Operator is no longer verified, has a fresh location, or is qualified for this booking."}, status=status.HTTP_409_CONFLICT)
                 if _operator_schedule_conflict(profile, booking, exclude_assignment_id=assignment.id):
                     return Response({"error": "Operator has an overlapping reserved job."}, status=status.HTTP_409_CONFLICT)
                 if booking.operator_assigned_id and booking.operator_assigned_id != profile.user_id:
@@ -1191,10 +1196,8 @@ def owner_request_operator_view(request, booking_id):
 
     # Avoid duplicate active operator request
     existing_active = OperatorJobAssignment.objects.filter(
-        booking=booking,
-        status__in=['REQUESTED', 'ACCEPTED', 'TRAVELLING_TO_PICKUP', 'ARRIVED_AT_PICKUP',
-                    'MACHINE_COLLECTED', 'TRAVELLING_TO_FARM', 'ARRIVED_AT_FARM', 'IN_PROGRESS']
-    ).first()
+        booking=booking, status__in=OP_ACTIVE_ASSIGNMENT_STATES,
+    ).exclude(status='REQUESTED', expires_at__lte=timezone.now()).first()
 
     if existing_active:
         return Response({
@@ -1211,5 +1214,8 @@ def owner_request_operator_view(request, booking_id):
         return Response(OperatorJobAssignmentSerializer(assignment, context={'request': request}).data, status=status.HTTP_201_CREATED)
     else:
         return Response({
-            "error": "No verified, qualified operator is currently available for the requested schedule. Try again later or choose another match."
-        }, status=status.HTTP_409_CONFLICT)
+            'message': 'Searching for Operator...',
+            'status': 'SEARCHING_FOR_OPERATOR',
+            'operator_matching_status': 'Searching for Operator...',
+            'assignment': None,
+        }, status=status.HTTP_202_ACCEPTED)

@@ -252,11 +252,8 @@ export default function OwnerDashboard() {
 
   const handleRequestOperator = async (bookingId) => {
     try {
-      const res = await apiFetch(`/api/operator/request/${bookingId}/`, {
-        method: 'POST'
-      });
-      alert(res.message || "AI Operator Dispatch initiated! Nearby online verified operators notified.");
-      loadOwnerData();
+      await apiFetch(`/api/operator/request/${bookingId}/`, { method: 'POST' });
+      await loadOwnerData();
     } catch (e) {
       alert("Operator request failed: " + e.message);
     }
@@ -637,7 +634,7 @@ export default function OwnerDashboard() {
                 <div key={b.id} className="p-4 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800/60 rounded-xl flex flex-wrap items-center justify-between gap-4">
                   <div className="space-y-1 text-xs">
                     <h4 className="font-bold text-sm text-slate-800 dark:text-slate-100">{b.equipment_details?.title}</h4>
-                    {b.operator_matching_status && <p className="text-amber-700 font-bold">{b.operator_matching_status}{b.operator_matching_status === 'Awaiting Operator' ? ' — retrying; farmer may cancel and rebook.' : ''}</p>}
+                    {b.operator_matching_status && <p className="text-amber-700 font-bold">{b.operator_matching_status}{b.operator_matching_status === 'Searching for Operator...' ? ' Matching will retry automatically.' : ''}</p>}
                     <p className="text-slate-500 font-medium">Farmer: <strong className="text-slate-700 dark:text-slate-300">{b.farmer_name}</strong></p>
                     <p className="text-slate-400">Requested Dates: {new Date(b.start_date).toLocaleDateString()} to {new Date(b.end_date).toLocaleDateString()} • Option: <strong>{b.delivery_option}</strong></p>
                     <p className="text-slate-450">Booking total: <strong className="text-slate-705 dark:text-emerald-400">₹{b.total_cost}</strong></p>
@@ -705,7 +702,7 @@ export default function OwnerDashboard() {
                       <button
                         onClick={() => handleRequestOperator(b.id)}
                         className="px-2.5 py-1.5 bg-blue-50 dark:bg-blue-950/20 text-blue-600 dark:text-blue-400 rounded-lg hover:bg-blue-600 hover:text-white transition-all text-xs font-bold flex items-center gap-1"
-                        title="Dispatch nearby verified operator for this machinery"
+                        title="Request the nearest verified operator who is eligible for these dates"
                       >
                         🚜 Request Operator
                       </button>
@@ -789,6 +786,7 @@ export default function OwnerDashboard() {
                   <option>Seeder</option>
                   <option>Sprayer</option>
                   <option>Crop Protection Equipment</option>
+                  <option>Other Agricultural Machinery</option>
                 </select>
               </div>
 
