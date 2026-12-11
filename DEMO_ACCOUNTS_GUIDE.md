@@ -82,14 +82,14 @@ The one-click cards were exercised in Chromium against a freshly seeded isolated
 
 ## Current workflow worker and verification
 
-After applying current migrations, start a **separate supervised process** alongside the demo backend, with the same isolated database and no payment credentials:
+After applying current migrations, a backend started through the repository's managed `start.sh` or `start.ps1` also starts the workflow worker. If using the backend-only `scripts/run-pune-demo.sh` launcher instead, start a **separate supervised process** with the same isolated database and no payment credentials:
 
 ```sh
 cd backend
 # Do not set remote database variables or provider credentials.
-AGRIRENT_USE_DEMO_DB=1 DEBUG=True ../.venv/bin/python manage.py run_workflow_worker --interval 60
+AGRIRENT_USE_DEMO_DB=1 DEBUG=True ../.venv/bin/python manage.py run_workflow_worker --interval 15
 ```
 
-The worker runs prepaid expiry/refund processing and operator-offer expiry/retry sweeps, logs failures and retries at the next interval. Demo startup via `scripts/run-pune-demo.sh` does not start this worker. Compose includes a dedicated worker, but Compose was not executable in the audit environment. On other hosting, explicitly provision and monitor this worker or schedule both documented management commands; it is not automatic merely because the web application is running. The worker must use the same database as the web app. Never expose public demo credentials or run demo settings against production.
+The worker runs prepaid expiry/refund processing and operator-offer expiry/retry sweeps every 15 seconds, logs failures and retries at the next interval. `scripts/run-pune-demo.sh` starts only the backend; Compose includes a dedicated worker. On other hosting, explicitly provision and monitor the worker or schedule both documented management commands; it is not automatic merely because the web application is running. The worker must use the same database as the web app. Never expose public demo credentials or run demo settings against production.
 
 Current local verification: a fresh, isolated `backend/demo.sqlite3` contained 60 Pune-district fictional listings with valid coordinate fields and loadable illustrative images; all four Quick Access logins worked in Chromium. Temporary return-flow browser fixtures were removed and the database was left with zero bookings and payment transactions. The browser return test began from a fabricated paid/in-progress state and did not contact a payment provider. Coordinates represent fictional town centres, not verified farms. See `API_TESTING_REPORT.md` for the full results and limitations, including the untested PostgreSQL concurrency case and dependency advisories.

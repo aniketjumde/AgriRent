@@ -289,5 +289,5 @@ EQUIPMENT_TRANSPORT_BUFFER_MINUTES = int(os.environ.get('EQUIPMENT_TRANSPORT_BUF
 
 # Operator offer search and cooldown; distances are kilometres.
 OPERATOR_SEARCH_RADII_KM = tuple(float(x) for x in os.environ.get('OPERATOR_SEARCH_RADII_KM', '5,10,20,35').split(','))
-OPERATOR_OFFER_MINUTES = int(os.environ.get('OPERATOR_OFFER_MINUTES', '15'))
+OPERATOR_OFFER_MINUTES = int(os.environ.get('OPERATOR_OFFER_MINUTES', '4'))
 OPERATOR_REOFFER_COOLDOWN_MINUTES = int(os.environ.get('OPERATOR_REOFFER_COOLDOWN_MINUTES', '60'))

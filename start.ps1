@@ -204,6 +204,10 @@ function Test-ServiceHealth {
         $viteClientHealthy = Test-HttpEndpoint -Url ($FrontendHealthUrl.TrimEnd('/') + '/@vite/client')
         return ($rootHealthy -and $viteClientHealthy)
     }
+    if ($Service -eq 'workflow-worker') {
+        # Process identity and liveness are verified by the managed-service record.
+        return $true
+    }
     return $false
 }
 
@@ -276,11 +280,14 @@ function Get-ManagedServiceState {
         if ($record.SchemaVersion -ne 1 -or $record.Service -ne $Service -or
             [int]$record.ProcessId -le 0 -or [long]$record.StartTimeUtcTicks -le 0 -or
             -not $record.ExecutablePath -or -not $record.CommandMarker -or
-            -not $record.Port -or -not $record.HealthUrl) {
+            $null -eq $record.Port -or -not $record.HealthUrl) {
             throw 'invalid record fields'
         }
         $recordPort = [int]$record.Port
-        if ($recordPort -lt 1 -or $recordPort -gt 65535) {
+        if ($Service -eq 'workflow-worker') {
+            if ($recordPort -ne 0) { throw 'invalid workflow worker port' }
+        }
+        elseif ($recordPort -lt 1 -or $recordPort -gt 65535) {
             throw 'invalid recorded port'
         }
         $savedMarker = [System.IO.Path]::GetFullPath([string]$record.CommandMarker)
@@ -333,6 +340,10 @@ function Get-ManagedServiceState {
         $commandMatches = $commandMatches -and $commandLineFlat.Contains(' runserver ') -and $commandLineFlat.Contains(' --noreload ')
         $expectedName = 'python.exe'
     }
+    elseif ($Service -eq 'workflow-worker') {
+        $commandMatches = $commandMatches -and $commandLineFlat.Contains(' run_workflow_worker ')
+        $expectedName = 'python.exe'
+    }
     else {
         $commandMatches = $commandMatches -and $commandLineFlat.Contains(' --strictport ')
         $expectedName = 'node.exe'
@@ -365,13 +376,13 @@ function Wait-ForService {
             return $false
         }
         try {
-            if (Test-ServiceHealth -Service $Service -BackendHealthUrl $BackendHealthUrl -FrontendHealthUrl $FrontendHealthUrl) {
-                $state.Process.Dispose()
-                return $true
-            }
             if ($state.Process.HasExited) {
                 $state.Process.Dispose()
                 return $false
+            }
+            if (Test-ServiceHealth -Service $Service -BackendHealthUrl $BackendHealthUrl -FrontendHealthUrl $FrontendHealthUrl) {
+                $state.Process.Dispose()
+                return $true
             }
         }
         finally {
@@ -412,12 +423,14 @@ function Stop-ManagedService {
     }
 
     Remove-Item -LiteralPath $RecordPath -Force -ErrorAction SilentlyContinue
-    $portStillListening = Test-TcpPortListening -HostValue ([string]$record.ConnectHost) -Port ([int]$record.Port)
-    if ($portStillListening) {
-        if (Test-ServiceHealth -Service $Service -BackendHealthUrl ([string]$record.HealthUrl) -FrontendHealthUrl ([string]$record.HealthUrl)) {
-            throw "Stopped the managed $Service process (PID $($record.ProcessId)), but another healthy listener remains on port $($record.Port); it was left untouched."
+    if ($Service -ne 'workflow-worker') {
+        $portStillListening = Test-TcpPortListening -HostValue ([string]$record.ConnectHost) -Port ([int]$record.Port)
+        if ($portStillListening) {
+            if (Test-ServiceHealth -Service $Service -BackendHealthUrl ([string]$record.HealthUrl) -FrontendHealthUrl ([string]$record.HealthUrl)) {
+                throw "Stopped the managed $Service process (PID $($record.ProcessId)), but another healthy listener remains on port $($record.Port); it was left untouched."
+            }
+            throw "Stopped the managed $Service process (PID $($record.ProcessId)), but port $($record.Port) is still occupied by an unverified listener; it was left untouched."
         }
-        throw "Stopped the managed $Service process (PID $($record.ProcessId)), but port $($record.Port) is still occupied by an unverified listener; it was left untouched."
     }
 
     Write-Host "Stopped $Service (PID $($record.ProcessId))." -ForegroundColor Green
@@ -428,13 +441,17 @@ function Stop-AgriRentServices {
     param([hashtable]$Config)
 
     $allStopped = $true
-    foreach ($service in @('backend', 'frontend')) {
+    foreach ($service in @('workflow-worker', 'frontend', 'backend')) {
         $recordPath = $Config.RecordPaths[$service]
         $marker = $Config.CommandMarkers[$service]
         try {
             $stopped = Stop-ManagedService -Service $service -RecordPath $recordPath `
                 -ExpectedCommandMarker $marker -TimeoutSeconds $Config.StopTimeout
             if ($stopped) {
+                continue
+            }
+            if ($service -eq 'workflow-worker') {
+                Write-Host "$service is not running." -ForegroundColor DarkGray
                 continue
             }
 
@@ -475,12 +492,18 @@ function Start-ManagedService {
     }
     if ($state.Status -eq 'Managed') {
         try {
-            if (Test-ServiceHealth -Service $Service -BackendHealthUrl ([string]$state.Record.HealthUrl) -FrontendHealthUrl ([string]$state.Record.HealthUrl)) {
+            $processIsRunning = -not $state.Process.HasExited
+            if ($processIsRunning -and (Test-ServiceHealth -Service $Service -BackendHealthUrl ([string]$state.Record.HealthUrl) -FrontendHealthUrl ([string]$state.Record.HealthUrl))) {
                 if ($Config.DemoMode) { throw "$Service is already running; use .\restart.ps1 to ensure demo configuration is applied." }
-                Write-Host "$Service is already running and healthy (PID $($state.Record.ProcessId), port $($state.Record.Port))." -ForegroundColor Green
+                if ($Service -eq 'workflow-worker') {
+                    Write-Host "$Service is already running (PID $($state.Record.ProcessId))." -ForegroundColor Green
+                }
+                else {
+                    Write-Host "$Service is already running and healthy (PID $($state.Record.ProcessId), port $($state.Record.Port))." -ForegroundColor Green
+                }
                 return $false
             }
-            if (-not $state.Process.HasExited) {
+            if ($processIsRunning) {
                 throw "$Service process PID $($state.Record.ProcessId) is already running but failed its health check; not starting a duplicate. Check $($Config.LogPaths[$Service]) and $($Config.ErrorLogPaths[$Service])."
             }
         }
@@ -492,8 +515,8 @@ function Start-ManagedService {
     $port = $Config.Ports[$Service]
     $bindHost = $Config.BindHosts[$Service]
     $connectHost = $Config.ConnectHosts[$Service]
-    $healthUrl = if ($Service -eq 'backend') { $Config.BackendHealthUrl } else { $Config.FrontendHealthUrl }
-    if (-not (Test-TcpPortBindable -HostValue $bindHost -Port $port)) {
+    $healthUrl = if ($Service -in @('backend', 'workflow-worker')) { $Config.BackendHealthUrl } else { $Config.FrontendHealthUrl }
+    if ($Service -ne 'workflow-worker' -and -not (Test-TcpPortBindable -HostValue $bindHost -Port $port)) {
         if (Test-TcpPortListening -HostValue $connectHost -Port $port) {
             if (Test-ServiceHealth -Service $Service -BackendHealthUrl $Config.BackendHealthUrl -FrontendHealthUrl $Config.FrontendHealthUrl) {
                 if ($Config.DemoMode) { throw "An unmanaged $Service is listening on port $port; cannot verify its database. Stop it yourself before starting demo mode." }
@@ -504,7 +527,7 @@ function Start-ManagedService {
 throw "Cannot start ${Service}: port $port is occupied or cannot be safely bound. No process was signaled."    }
 
     $executable = $Config.Executables[$Service]
-    if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
+    if (-not $executable -or -not (Test-Path -LiteralPath $executable -PathType Leaf)) {
         throw "Required $Service executable was not found: $executable. Run .\setup.ps1 and try again."
     }
     $arguments = $Config.ProcessArguments[$Service]
@@ -516,7 +539,7 @@ throw "Cannot start ${Service}: port $port is occupied or cannot be safely bound
     [System.IO.File]::WriteAllText($stderrPath, '', $utf8NoBom)
 
     $environmentOverrides = @{}
-    if ($Service -eq 'backend') {
+    if ($Service -in @('backend', 'workflow-worker')) {
         $environmentOverrides = $Config.BackendEnvironmentOverrides
     }
     else {
@@ -682,14 +705,17 @@ function Get-AgriRentRuntimeConfig {
     $recordPaths = @{
         backend = Join-Path $pidDirectory 'backend.json'
         frontend = Join-Path $pidDirectory 'frontend.json'
+        'workflow-worker' = Join-Path $pidDirectory 'workflow-worker.json'
     }
     $logPaths = @{
         backend = Join-Path $logDirectory 'backend.log'
         frontend = Join-Path $logDirectory 'frontend.log'
+        'workflow-worker' = Join-Path $logDirectory 'workflow-worker.log'
     }
     $errorLogPaths = @{
         backend = Join-Path $logDirectory 'backend-error.log'
         frontend = Join-Path $logDirectory 'frontend-error.log'
+        'workflow-worker' = Join-Path $logDirectory 'workflow-worker-error.log'
     }
     $manageScript = Join-Path $backendDirectory 'manage.py'
 
@@ -708,21 +734,22 @@ function Get-AgriRentRuntimeConfig {
         FrontendHealthUrl = $frontendHealthUrl
         BackendEnvironmentOverrides = $backendOverrides
         FrontendEnvironmentOverrides = (Get-AgriRentDotEnvValues -Files @($frontendEnvironment, $rootEnvironment) -Prefix 'VITE_')
-        Ports = @{ backend = $backendPort; frontend = $frontendPort }
-        BindHosts = @{ backend = $backendBindHost; frontend = $frontendBindHost }
-        ConnectHosts = @{ backend = $backendConnectHost; frontend = $frontendConnectHost }
+        Ports = @{ backend = $backendPort; frontend = $frontendPort; 'workflow-worker' = 0 }
+        BindHosts = @{ backend = $backendBindHost; frontend = $frontendBindHost; 'workflow-worker' = '' }
+        ConnectHosts = @{ backend = $backendConnectHost; frontend = $frontendConnectHost; 'workflow-worker' = '' }
         StartTimeout = [int]$startTimeoutText
         StopTimeout = [int]$stopTimeoutText
         PidDirectory = $pidDirectory
         RecordPaths = $recordPaths
         LogPaths = $logPaths
         ErrorLogPaths = $errorLogPaths
-        Executables = @{ backend = $backendPython; frontend = $frontendNode }
-        CommandMarkers = @{ backend = $manageScript; frontend = $viteScript }
-        WorkingDirectories = @{ backend = $backendDirectory; frontend = $frontendDirectory }
+        Executables = @{ backend = $backendPython; frontend = $frontendNode; 'workflow-worker' = $backendPython }
+        CommandMarkers = @{ backend = $manageScript; frontend = $viteScript; 'workflow-worker' = $manageScript }
+        WorkingDirectories = @{ backend = $backendDirectory; frontend = $frontendDirectory; 'workflow-worker' = $backendDirectory }
         ProcessArguments = @{
             backend = @('-u', $manageScript, 'runserver', '--noreload', $backendBindAddress)
             frontend = @($viteScript, '--host', $frontendBindHost, '--port', [string]$frontendPort, '--strictPort')
+            'workflow-worker' = @('-u', $manageScript, 'run_workflow_worker', '--interval', '15')
         }
     }
 }
@@ -772,6 +799,9 @@ try {
             if (Start-ManagedService -Service 'backend' -Config $config) {
                 $startedServices += 'backend'
             }
+            if (Start-ManagedService -Service 'workflow-worker' -Config $config) {
+                $startedServices += 'workflow-worker'
+            }
             if (Start-ManagedService -Service 'frontend' -Config $config) {
                 $startedServices += 'frontend'
             }
@@ -794,7 +824,8 @@ try {
         Write-Host 'AgriRent is running.' -ForegroundColor Green
         Write-Host "  Frontend: http://$(Format-UrlHost $config.ConnectHosts.frontend):$($config.Ports.frontend)"
         Write-Host "  Backend:  $($config.BackendOrigin) (health: $($config.BackendHealthUrl))"
-        Write-Host "  Logs:     $($config.LogPaths.backend), $($config.LogPaths.frontend)"
+        Write-Host "  Worker:   dispatch and expiry sweeps every 15 seconds."
+        Write-Host "  Logs:     $($config.LogPaths.backend), $($config.LogPaths['workflow-worker']), $($config.LogPaths.frontend)"
         Write-Host 'Stop with .\stop.ps1 or restart with .\restart.ps1.'
     }
     finally {
