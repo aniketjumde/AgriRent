@@ -13,6 +13,7 @@ import OperatorAssignmentDetails from '../components/OperatorAssignmentDetails';
 import FarmLocationPicker from '../components/FarmLocationPicker';
 import OperatorRouteMap from '../components/OperatorRouteMap';
 import VoiceBookingModal from '../components/VoiceBookingModal';
+import { loadRazorpayCheckout } from '../lib/razorpayCheckout';
 
 import { getFallbackImage, handleImageError } from '../components/machineryImages';
 
@@ -123,6 +124,9 @@ export default function FarmerDashboard() {
   const [cartNotice, setCartNotice] = useState('');
   const [drawerEquipment, setDrawerEquipment] = useState(null);
   const [paymentLoadingId, setPaymentLoadingId] = useState(null);
+  const [paymentLoadingPhase, setPaymentLoadingPhase] = useState('');
+  const [paymentErrors, setPaymentErrors] = useState({});
+  const paymentAttemptRef = useRef(null);
   const [paymentReceiptModal, setPaymentReceiptModal] = useState(null);
   const [notes, setNotes] = useState('');
   const [bookingLoading, setBookingLoading] = useState(false);
@@ -934,29 +938,61 @@ export default function FarmerDashboard() {
 
   // --- RAZORPAY STANDARD CHECKOUT INTEGRATION ---
   const handlePayWithRazorpay = async (booking) => {
+    // Prevent rapid duplicate clicks across bookings before React has rerendered.
+    if (paymentAttemptRef.current) return;
+    const attemptToken = Symbol(`razorpay-booking-${booking.id}`);
+    paymentAttemptRef.current = attemptToken;
     setPaymentLoadingId(booking.id);
+    setPaymentLoadingPhase('Loading secure checkout…');
+    setPaymentErrors(previous => {
+      const next = { ...previous };
+      delete next[booking.id];
+      return next;
+    });
+
+    const setAttemptPhase = phase => {
+      if (paymentAttemptRef.current === attemptToken) setPaymentLoadingPhase(phase);
+    };
+    const finishAttempt = () => {
+      if (paymentAttemptRef.current !== attemptToken) return;
+      paymentAttemptRef.current = null;
+      setPaymentLoadingId(null);
+      setPaymentLoadingPhase('');
+    };
+    const showPaymentError = (message, retryable = true) => setPaymentErrors(previous => ({ ...previous, [booking.id]: { message, retryable } }));
     let checkoutOpened = false;
+    let verificationStarted = false;
+    let providerFailureReceived = false;
     let orderData = null;
-    const explicitMockMode = Boolean(token?.startsWith('mock-')) ||
-      window.localStorage.getItem('agrirent_use_mock_mode') === 'true';
+    const explicitMockMode = Boolean(token?.startsWith('mock-')) || (() => {
+      try { return window.localStorage.getItem('agrirent_use_mock_mode') === 'true'; }
+      catch { return false; }
+    })();
 
     const recordCheckoutCancellation = async (orderId) => {
-      if (!orderId) return;
+      if (!orderId) return false;
       try {
         await apiFetch('/api/payments/razorpay/cancel/', {
           method: 'POST',
           body: JSON.stringify({ razorpay_order_id: orderId })
         });
+        return true;
       } catch (err) {
         // A completed/authorized payment can race with modal dismissal; the server
-        // rejects that downgrade and the next dashboard refresh shows provider state.
+        // rejects that downgrade, so do not offer another payment until refreshed.
         console.warn('Could not record Checkout dismissal:', err.message);
+        return false;
       }
     };
 
     try {
-      // The server creates and persists the order. Never create a synthetic
-      // production order or mark a payment successful in the browser.
+      // Load and validate the SDK before creating an order. A CDN or CSP failure
+      // therefore creates no orphan order and starts no payment attempt.
+      const RazorpayCheckout = explicitMockMode ? null : await loadRazorpayCheckout();
+      if (!explicitMockMode) setAttemptPhase('Preparing secure payment…');
+
+      // The server creates or reuses the exact pending provider order. Never
+      // create a synthetic production order or mark a payment successful here.
       orderData = await apiFetch('/api/payments/razorpay/order/', {
         method: 'POST',
         body: JSON.stringify({ booking_id: booking.id })
@@ -988,14 +1024,10 @@ export default function FarmerDashboard() {
       }
 
       if (!orderData.key_id) {
-        await recordCheckoutCancellation(orderData.order_id);
-        throw new Error('Razorpay key is not configured. No payment was started.');
-      }
-      if (!window.Razorpay) {
-        await recordCheckoutCancellation(orderData.order_id);
-        throw new Error('Razorpay Checkout could not be loaded. No payment was started.');
+        throw new Error('Razorpay public key is missing. No payment was started.');
       }
 
+      setAttemptPhase('Opening Razorpay Checkout…');
       const options = {
         key: orderData.key_id,
         amount: orderData.amount,
@@ -1004,6 +1036,8 @@ export default function FarmerDashboard() {
         description: `Rental payment for ${orderData.equipment_title || 'Agricultural Machinery'}`,
         order_id: orderData.order_id,
         handler: async function (response) {
+          verificationStarted = true;
+          setAttemptPhase('Verifying payment…');
           try {
             const verifyRes = await apiFetch('/api/payments/razorpay/verify/', {
               method: 'POST',
@@ -1020,23 +1054,32 @@ export default function FarmerDashboard() {
               alert(`Payment captured. Booking request status is ${currentBookingStatus}; payment does not bypass owner approval.`);
               setPaymentReceiptModal(verifyRes.transaction);
             } else if (verifyRes?.status === 'authorized') {
-              alert('Payment is authorized but not yet captured. The booking has not been marked paid yet.');
+              const message = 'Payment is authorized but not yet captured. The booking has not been marked paid; refresh before retrying.';
+              showPaymentError(message, false);
+              alert(message);
             } else if (verifyRes?.status === 'pending') {
-              alert('Payment is still pending with Razorpay. The booking has not been marked paid; refresh shortly.');
+              const message = 'Payment is still pending with Razorpay. The booking has not been marked paid; refresh before retrying.';
+              showPaymentError(message, false);
+              alert(message);
             } else if (verifyRes?.status === 'failed') {
+              showPaymentError('Razorpay reported that this payment failed. Retry when ready.');
               alert('Razorpay reported that this payment failed. You can retry from the booking.');
             } else if (verifyRes?.status === 'duplicate_capture') {
+              showPaymentError('A duplicate capture was detected. One payment is recorded; contact support before trying again.', false);
               alert('Razorpay reported a duplicate capture. One payment is recorded; contact support to reconcile the additional charge.');
               setPaymentReceiptModal(verifyRes.transaction || null);
             } else if (verifyRes?.status === 'duplicate_authorization') {
+              showPaymentError('A second authorization was detected. Contact support before retrying.', false);
               alert('Razorpay reported a second authorization for this booking. No additional capture was recorded; contact support before retrying.');
             } else {
               throw new Error(verifyRes?.message || 'Razorpay did not confirm a captured payment.');
             }
           } catch (err) {
-            alert(`Payment submitted but not confirmed by the server: ${err.message}. It has not been marked paid; refresh or contact support.`);
+            const message = `Payment submitted but not confirmed by the server: ${err.message}. It has not been marked paid; refresh or contact support.`;
+            showPaymentError(message, false);
+            alert(message);
           } finally {
-            setPaymentLoadingId(null);
+            finishAttempt();
             loadDashboardData();
             loadPayments();
           }
@@ -1049,16 +1092,26 @@ export default function FarmerDashboard() {
         theme: { color: '#059669' },
         modal: {
           ondismiss: function () {
-            void recordCheckoutCancellation(orderData.order_id).finally(() => {
-              setPaymentLoadingId(null);
+            if (verificationStarted || providerFailureReceived) return;
+            setAttemptPhase('Saving checkout status…');
+            void recordCheckoutCancellation(orderData.order_id).then(cancelled => {
+              if (cancelled) {
+                showPaymentError('Checkout was closed before payment completed. The booking remains unpaid. Choose Retry Payment to try again.');
+              } else {
+                showPaymentError('Could not confirm whether payment completed. Refresh the booking status before retrying.', false);
+              }
+            }).finally(() => {
+              finishAttempt();
+              loadDashboardData();
               loadPayments();
             });
           }
         }
       };
 
-      const checkout = new window.Razorpay(options);
+      const checkout = new RazorpayCheckout(options);
       checkout.on('payment.failed', function (response) {
+        providerFailureReceived = true;
         const providerError = response?.error || {};
         void apiFetch('/api/payments/razorpay/failure/', {
           method: 'POST',
@@ -1070,23 +1123,31 @@ export default function FarmerDashboard() {
           })
         }).catch((err) => console.warn('Could not record Razorpay failure callback:', err.message))
           .finally(() => {
-            setPaymentLoadingId(null);
-            alert(`Payment failed: ${providerError.description || 'Razorpay did not complete the payment.'}`);
+            const message = `Payment failed: ${providerError.description || 'Razorpay did not complete the payment.'} You can retry from this booking.`;
+            showPaymentError(message);
+            finishAttempt();
+            alert(message);
             loadDashboardData();
             loadPayments();
           });
       });
       checkout.open();
       checkoutOpened = true;
+      setAttemptPhase('Waiting for payment…');
     } catch (err) {
+      // SDK failures occur before order creation. Cancel only a real server order
+      // if Checkout setup failed after the order was created but before it opened.
+      let cancellationConfirmed = true;
       if (orderData?.order_id && !checkoutOpened && !explicitMockMode) {
-        await recordCheckoutCancellation(orderData.order_id);
+        cancellationConfirmed = await recordCheckoutCancellation(orderData.order_id);
       }
-      alert(`Payment checkout could not start: ${err.message}`);
+      showPaymentError(
+        err.message || 'Razorpay Checkout could not start. No payment was started.',
+        cancellationConfirmed,
+      );
     } finally {
-      // Keep the button disabled while Checkout is open. It is reset from the
-      // success, failure, or modal-dismiss callback instead of immediately after open().
-      if (!checkoutOpened) setPaymentLoadingId(null);
+      // Keep Pay disabled while Checkout is open; callback handlers release it.
+      if (!checkoutOpened) finishAttempt();
     }
   };
 
@@ -2310,18 +2371,33 @@ export default function FarmerDashboard() {
 
                     <div className="flex flex-col items-end gap-2 text-xs">
                       <span className="text-base font-black text-emerald-600">₹{b.total_cost}</span>
+                      {paymentErrors[b.id] && b.actions?.pay?.allowed && (
+                        <p role="alert" className="max-w-sm rounded-lg border border-amber-200 bg-amber-50 p-2 text-right text-[10px] font-medium text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+                          {paymentErrors[b.id].message}
+                        </p>
+                      )}
                       
                       <div className="flex gap-2">
                         {b.actions?.pay?.allowed && (
                           <button
-                            onClick={() => handlePayWithRazorpay(b)}
-                            disabled={paymentLoadingId === b.id}
-                            className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-black flex items-center gap-1 shadow-sm transition-all"
+                            type="button"
+                            onClick={() => {
+                              if (paymentErrors[b.id]?.retryable === false) {
+                                loadDashboardData();
+                                loadPayments();
+                                return;
+                              }
+                              void handlePayWithRazorpay(b);
+                            }}
+                            disabled={paymentLoadingId !== null}
+                            aria-label={paymentLoadingId === b.id ? paymentLoadingPhase || 'Preparing secure checkout' : paymentErrors[b.id] ? paymentErrors[b.id].retryable ? `Retry payment for booking ${b.id}` : `Refresh payment status for booking ${b.id}` : `Pay ₹${b.total_cost}`}
+                            title={paymentLoadingId === b.id ? paymentLoadingPhase : undefined}
+                            className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-black flex items-center gap-1 shadow-sm transition-all disabled:cursor-wait disabled:opacity-60"
                           >
                             {paymentLoadingId === b.id ? (
-                              <RefreshCw className="w-3 h-3 animate-spin" />
+                              <><RefreshCw className="w-3 h-3 animate-spin" /><span>{paymentLoadingPhase || 'Preparing checkout…'}</span></>
                             ) : (
-                              <span>💳 Pay ₹{b.total_cost}</span>
+                              <span>{paymentErrors[b.id] ? paymentErrors[b.id].retryable ? 'Retry Payment' : 'Refresh Status' : `💳 Pay ₹${b.total_cost}`}</span>
                             )}
                           </button>
                         )}
